@@ -465,6 +465,7 @@ int RegistTexMem( unsigned char *ptr, int size, const char *srcname )
 		}
 	}
 
+	{ static int tn=0; if (tn<12) { tn++; __android_log_print(6,"hsp3dish","TEXLOAD %s %dx%d comp=%d ok=%d", srcname?srcname:"?", tsx, tsy, comp, pImg?1:0); } }
 	id = -1;
 	if ( pImg != NULL ) {
 		sx = Get2N( tsx );

@@ -28,9 +28,6 @@
 #include "../../appengine.h"
 #include "../../javafunc.h"
 #include "font_data.h"
-#define GL_GLEXT_PROTOTYPES 1
-#include <GLES/glext.h>
-#include <EGL/egl.h>
 #endif
 
 #ifdef HSPIOS
@@ -240,317 +237,6 @@ static void gluPerspective(double fovy, double aspect, double zNear, double zFar
 */
 /*-------------------------------------------------------------------------------*/
 
-#ifdef HSPNDK
-#ifdef HSPNDK
-/*
- *	Offscreen buffers for the Android/GLES1 backend.
- *
- *	The emulator's GLES1 front-end (ANGLE) does NOT advertise
- *	GL_OES_framebuffer_object, so glGenFramebuffersOES fails with
- *	GL_INVALID_OPERATION (0x502) and every `buffer` / gsel target silently
- *	dropped its draw calls.  Instead we render buffers into an EGL pbuffer
- *	surface (a real drawable, fully supported in GLES1) owned by a second
- *	context that shares textures with the window context, and copy the
- *	result into the buffer's texture with glCopyTexSubImage2D.
- */
-
-static EGLSurface pb_surface = EGL_NO_SURFACE;
-static EGLContext pb_context = EGL_NO_CONTEXT;
-static EGLConfig  pb_config  = NULL;
-static int        pb_w = 0, pb_h = 0;
-static int        pb_ready = -1;	// -1=unknown 0=failed 1=ok
-
-/*	When the GLES1 driver advertises GL_OES_framebuffer_object we render
-	each buffer straight into its own texture: a real persistent surface,
-	like the Windows backbuffer, with no pbuffer round-trip.  Drivers that
-	do not (e.g. the emulator's ANGLE front-end) keep the pbuffer path. */
-static int  fbo_ext = -1;		// -1=unknown 0=no 1=yes
-static GLuint (GL_APIENTRY *pGenFB)( GLsizei, GLuint * ) = NULL;
-static GLuint (GL_APIENTRY *pBindFB)( GLuint ) = NULL;
-static GLuint (GL_APIENTRY *pFBTex)( GLuint, GLuint, GLuint, GLuint, GLint ) = NULL;
-static GLuint (GL_APIENTRY *pCheckFB)( GLuint ) = NULL;
-static int  fbo_bound = 0;
-static std::vector<int>    fbo_tex;
-static std::vector<GLuint> fbo_id;
-
-static int fbo_probe( void )
-{
-	const char *e;
-	if ( fbo_ext >= 0 ) return fbo_ext;
-	fbo_ext = 0;
-	e = (const char *)glGetString( GL_EXTENSIONS );
-	if ( e == NULL || strstr( e, "GL_OES_framebuffer_object" ) == NULL ) {
-		LOGI( "fbo: not advertised, using pbuffer" );
-		return 0;
-	}
-	pGenFB   = (GLuint (GL_APIENTRY *)(GLsizei, GLuint *))eglGetProcAddress( "glGenFramebuffersOES" );
-	pBindFB  = (GLuint (GL_APIENTRY *)(GLuint))eglGetProcAddress( "glBindFramebufferOES" );
-	pFBTex   = (GLuint (GL_APIENTRY *)(GLuint, GLuint, GLuint, GLuint, GLint))eglGetProcAddress( "glFramebufferTexture2DOES" );
-	pCheckFB = (GLuint (GL_APIENTRY *)(GLuint))eglGetProcAddress( "glCheckFramebufferStatusOES" );
-	if ( pGenFB == NULL || pBindFB == NULL || pFBTex == NULL || pCheckFB == NULL ) {
-		LOGI( "fbo: entry points missing, using pbuffer" );
-		return 0;
-	}
-	fbo_ext = 1;
-	LOGI( "fbo: offscreen buffers render directly into their textures" );
-	return 1;
-}
-
-static GLuint fbo_for_tex( int texid )
-{
-	TEXINF *t = GetTex( texid );
-	size_t i;
-	GLuint fb;
-	GLenum st;
-	if ( t == NULL || t->mode == TEXMODE_NONE ) return 0;
-	for ( i = 0; i < fbo_tex.size(); i++ ) {
-		if ( fbo_tex[i] == texid ) return fbo_id[i];
-	}
-	pGenFB( 1, &fb );
-	pBindFB( fb );
-	pFBTex( GL_FRAMEBUFFER_OES, GL_COLOR_ATTACHMENT0_OES, GL_TEXTURE_2D, t->texid, 0 );
-	st = pCheckFB( GL_FRAMEBUFFER_OES );
-	if ( st != GL_FRAMEBUFFER_COMPLETE_OES ) {
-		LOGI( "fbo: incomplete 0x%x for tex %d", st, texid );
-		pBindFB( 0 );
-		return 0;
-	}
-	fbo_tex.push_back( texid );
-	fbo_id.push_back( fb );
-	return fb;
-}
-static BMSCR     *cur_fbo_bm = NULL;
-static int        cur_fbo_tex = -1;
-
-static void hgio_unbind_fbo( void );
-static int  main_fbo_texid = -1;	/* texture the main screen is rendered into */
-
-static int hgio_fbo_init( void )
-{
-	EGLint n = 0;
-	if ( pb_ready >= 0 ) return pb_ready;
-	pb_ready = 0;
-	if ( appengine == NULL || appengine->display == EGL_NO_DISPLAY ) return 0;
-	{
-		EGLint attrs[] = {
-			EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT,
-			EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
-			EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-			EGL_ALPHA_SIZE, 8, EGL_NONE
-		};
-		if ( eglChooseConfig( appengine->display, attrs, &pb_config, 1, &n ) != EGL_TRUE || n < 1 ) {
-			LOGI("pbuffer: no EGL config (0x%x)", eglGetError());
-			return 0;
-		}
-	}
-	pb_context = eglCreateContext( appengine->display, pb_config, appengine->context, NULL );
-	if ( pb_context == EGL_NO_CONTEXT ) {
-		LOGI("pbuffer: eglCreateContext failed 0x%x", eglGetError());
-		return 0;
-	}
-	pb_ready = 1;
-	LOGI("pbuffer: offscreen buffers ready");
-	return 1;
-}
-
-/* Copy whatever is drawn in the pbuffer back into the buffer's texture. */
-static void pb_flush( void )
-{
-	if ( fbo_bound ) { cur_fbo_tex = -1; return; }
-	if ( cur_fbo_tex < 0 ) return;
-	{
-		TEXINF *t = GetTex( cur_fbo_tex );
-		if ( t != NULL && t->mode != TEXMODE_NONE ) {
-			ChangeTex( t->texid );
-			/* only the real (unpadded) bitmap area carries content */
-			glCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, 0, 0, t->width, t->height );
-		}
-	}
-	cur_fbo_tex = -1;
-}
-
-static int pb_resize( int w, int h )
-{
-	EGLint attrs[5];
-	int ew, eh;
-	if ( pb_surface != EGL_NO_SURFACE && pb_w >= w && pb_h >= h ) return 1;
-	pb_flush();
-	if ( pb_surface != EGL_NO_SURFACE ) {
-		eglDestroySurface( appengine->display, pb_surface );
-		pb_surface = EGL_NO_SURFACE;
-	}
-	ew = 1; while ( ew < w ) ew <<= 1;
-	eh = 1; while ( eh < h ) eh <<= 1;
-	attrs[0] = EGL_WIDTH;  attrs[1] = ew;
-	attrs[2] = EGL_HEIGHT; attrs[3] = eh;
-	attrs[4] = EGL_NONE;
-	pb_surface = eglCreatePbufferSurface( appengine->display, pb_config, attrs );
-	if ( pb_surface == EGL_NO_SURFACE ) {
-		LOGI("pbuffer: eglCreatePbufferSurface failed 0x%x (%dx%d)", eglGetError(), ew, eh);
-		return 0;
-	}
-	pb_w = ew; pb_h = eh;
-	return 1;
-}
-
-/* Restore the main window surface as the render target. */
-static void hgio_unbind_fbo( void )
-{
-	if ( cur_fbo_bm == NULL && cur_fbo_tex <= 0 && !fbo_bound ) return;
-	if ( fbo_bound ) {
-		pBindFB( 0 );
-		fbo_bound = 0;
-		cur_fbo_bm = NULL;
-		cur_fbo_tex = -1;
-		ChangeTex( -1 );
-		glMatrixMode( GL_PROJECTION );
-		glLoadIdentity();
-		{
-			float ox = (float)_bgsx;
-			float oy = (float)_bgsy;
-			glOrthof( 0, ox, -oy, 0, -100, 100 );
-			glViewport( (GLint)_originX, (GLint)_originY, (GLsizei)(ox * _scaleX), (GLsizei)(oy * _scaleY) );
-		}
-		glMatrixMode( GL_MODELVIEW );
-		glLoadIdentity();
-		return;
-	}
-	pb_flush();
-	if ( appengine != NULL && appengine->surface != EGL_NO_SURFACE ) {
-		eglMakeCurrent( appengine->display, appengine->surface, appengine->surface, appengine->context );
-		ChangeTex( -1 );	/* texture bindings are per-context */
-	}
-	cur_fbo_bm = NULL;
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	{
-		float ox = (float)_bgsx;
-		float oy = (float)_bgsy;
-		glOrthof( 0, ox, -oy, 0, -100, 100 );
-		glViewport( (GLint)_originX, (GLint)_originY, (GLsizei)(ox * _scaleX), (GLsizei)(oy * _scaleY) );
-	}
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-}
-
-static int hgio_bind_tex_fbo( BMSCR *bm, int tex_idx, int clear_white )
-{
-	TEXINF *t;
-	if ( !hgio_fbo_init() ) return 0;
-	t = GetTex( tex_idx );
-	if ( t == NULL || t->mode == TEXMODE_NONE ) return 0;
-
-	if ( cur_fbo_bm == bm && cur_fbo_tex == tex_idx ) return 1;
-	if ( bm->type == HSPWND_TYPE_MAIN ) main_fbo_texid = tex_idx;
-
-
-
-	/* A buffer loaded from a image file is a sheet the game keeps reading
-	   tiles from.  The pbuffer round-trip used to overwrite the sheet with
-	   the (mostly empty) offscreen surface, so every window lost its
-	   parchment and drew black instead.  Re-apply the sheet before the
-	   surface is reused, then let the new draws land on top. */
-	if ( bm != NULL && bm->resname[0] != 0 ) {
-		const char *ext = strrchr( bm->resname, '.' );
-		if ( ext != NULL && ( strcmp( ext, ".bmp" ) == 0 || strcmp( ext, ".BMP" ) == 0 ) ) {
-			OverlayTex( tex_idx, bm->resname, 0, 0, t->sx, t->sy );
-		}
-	}
-
-	pb_flush();
-	if ( !pb_resize( t->sx, t->sy ) ) return 0;
-
-	if ( eglMakeCurrent( appengine->display, pb_surface, pb_surface, pb_context ) != EGL_TRUE ) {
-		LOGI("pbuffer: makeCurrent failed 0x%x", eglGetError());
-		return 0;
-	}
-	ChangeTex( -1 );	/* texture bindings are per-context */
-
-	glDisable( GL_LIGHTING );
-	glDisable( GL_CULL_FACE );
-	glDisable( GL_DEPTH_TEST );
-	glEnable( GL_TEXTURE_2D );
-	glEnableClientState( GL_VERTEX_ARRAY );
-	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
-	glDisableClientState( GL_COLOR_ARRAY );
-
-	/*	Orientation: glCopyTexSubImage2D stores framebuffer row 0 (= NDC y -1)
-		into texture row 0, and the rest of the engine samples v=0 at the top of
-		a bitmap.  So the pbuffer must be rendered upside-down, which is what
-		ortho(0,sx,0,sy) + scale(1,-1,1) does: buffer y then equals fb row. */
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	glOrthof( 0, (float)t->sx, 0.0f, (float)t->sy, -100, 100 );
-	glViewport( 0, 0, t->sx, t->sy );
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-	glScalef( 1.0f, -1.0f, 1.0f );
-
-	glDisable( GL_BLEND );
-	glColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
-
-		if ( clear_white ) {
-			/* HSP fills a freshly created buffer with the clear colour (black);
-			   this backend used to clear white, which showed through every
-			   keyed-out / undrawn tile as a bright white rectangle. */
-			glClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
-			glClear( GL_COLOR_BUFFER_BIT );
-		} else {
-		/* preserve the buffer's previous content */
-		GLfloat umax = (float)t->width * t->ratex;	/* image extent inside the padded texture */
-		GLfloat vmax = (float)t->height * t->ratey;
-		GLfloat verts[8] = { 0.0f, 0.0f,  0.0f, -(float)t->height,  (float)t->width, 0.0f,  (float)t->width, -(float)t->height };
-		GLfloat uvs[8]   = { 0.0f, 0.0f,  0.0f, vmax,          umax, 0.0f, umax, vmax };
-		ChangeTex( t->texid );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
-		glVertexPointer( 2, GL_FLOAT, 0, verts );
-		glTexCoordPointer( 2, GL_FLOAT, 0, uvs );
-		glDrawArrays( GL_TRIANGLE_STRIP, 0, 4 );
-		}
-
-		cur_fbo_bm = bm;
-		cur_fbo_tex = tex_idx;
-		return 1;
-	}
-
-
-/*	Read a texture's live pixels back to the CPU through a dedicated
-	pbuffer (GLES1 without FBO cannot read textures directly).  A separate
-	surface on the shared pbuffer context is used so the currently bound
-	offscreen buffer keeps its pending content.  Returns a mem_ini buffer
-	holding sx*sy RGBA rows in upload order (v=0 first) or NULL. */
-static EGLSurface kb_surface = EGL_NO_SURFACE;
-static int kb_w = 0, kb_h = 0;
-
-static int kb_resize( int w, int h )
-{
-	EGLint attrs[5];
-	int ew, eh;
-	if ( kb_surface != EGL_NO_SURFACE && kb_w >= w && kb_h >= h ) return 1;
-	if ( kb_surface != EGL_NO_SURFACE ) {
-		eglDestroySurface( appengine->display, kb_surface );
-		kb_surface = EGL_NO_SURFACE;
-	}
-	ew = 1; while ( ew < w ) ew <<= 1;
-	eh = 1; while ( eh < h ) eh <<= 1;
-	attrs[0] = EGL_WIDTH;  attrs[1] = ew;
-	attrs[2] = EGL_HEIGHT; attrs[3] = eh;
-	attrs[4] = EGL_NONE;
-	kb_surface = eglCreatePbufferSurface( appengine->display, pb_config, attrs );
-	if ( kb_surface == EGL_NO_SURFACE ) {
-		LOGI( "keypb: eglCreatePbufferSurface failed 0x%x", eglGetError() );
-		return 0;
-	}
-	kb_w = ew; kb_h = eh;
-	return 1;
-}
-
-#endif
-
-static unsigned char *hgio_tex_pixels( TEXINF *t );
-#endif
-
 void hgio_init( int mode, int sx, int sy, void *hwnd )
 {
 #ifdef HSPIOS
@@ -723,11 +409,6 @@ void hgio_reset( void )
     glLoadIdentity();
 
 	float ox,oy;
-#ifdef HSPNDK
-	if ( _bgsx > 0 && _bgsy > 0 && _sizex > 0 && _sizey > 0 ) {
-		hgio_autoscale( 0 );
-	}
-#endif
 	_rateX = 1.0f / _scaleX;
 	_rateY = 1.0f / _scaleY;
 	ox = (float)_bgsx;
@@ -785,7 +466,7 @@ void hgio_reset( void )
 #endif
 
 
-#if defined(HSPLINUX) || defined(HSPEMSCRIPTEN)
+#if defined(HSPNDK) || defined(HSPLINUX) || defined(HSPEMSCRIPTEN)
 	if ( GetSysReq( SYSREQ_CLSMODE ) == CLSMODE_SOLID ) {
 		//指定カラーで消去
 		int ccol = GetSysReq( SYSREQ_CLSCOLOR );
@@ -854,233 +535,12 @@ void hgio_setback( BMSCR *bm )
 }
 
 
-#ifdef HSPNDK
-static PFNGLGENFRAMEBUFFERSOESPROC        p_glGenFramebuffersOES = NULL;
-static PFNGLBINDFRAMEBUFFEROESPROC        p_glBindFramebufferOES = NULL;
-static PFNGLFRAMEBUFFERTEXTURE2DOESPROC   p_glFramebufferTexture2DOES = NULL;
-static PFNGLCHECKFRAMEBUFFERSTATUSOESPROC p_glCheckFramebufferStatusOES = NULL;
-static PFNGLDELETEFRAMEBUFFERSOESPROC     p_glDeleteFramebuffersOES = NULL;
-static int    fbo_init_done = 0;
-static GLuint offscreen_fbo = 0;
-
-
-static int    main_fbo_w = 0;
-static int    main_fbo_h = 0;
-
-
-
-
-
-
-
-/*\tRead a texture's live pixels back to the CPU through the pbuffer
-	(GLES1 without FBO cannot read textures directly).  Only called while
-	the window surface is current: switching away from an unfinished
-	offscreen buffer would drop its pending draws.  Returns a mem_ini
-	buffer holding sx*sy RGBA rows in upload order (v=0 first) or NULL. */
-static unsigned char *hgio_tex_pixels( TEXINF *t )
-{
-	unsigned char *pix;
-	GLfloat umax, vmax;
-	GLfloat verts[8], uvs[8];
-
-	if ( t == NULL || t->mode == TEXMODE_NONE ) return NULL;
-	if ( cur_fbo_bm != NULL || cur_fbo_tex > 0 ) return NULL;
-	if ( t->sx <= 0 || t->sy <= 0 ) return NULL;
-
-
-	if ( eglMakeCurrent( appengine->display, pb_surface, pb_surface, pb_context ) != EGL_TRUE ) {
-		static int q=0; if(q<3){q++;LOGI("TEXPIX: makeCurrent fail 0x%x", eglGetError());}
-		return NULL;
-	}
-	ChangeTex( -1 );
-
-	glDisable( GL_LIGHTING );
-	glDisable( GL_CULL_FACE );
-	glDisable( GL_DEPTH_TEST );
-	glDisable( GL_BLEND );
-	glDisableClientState( GL_COLOR_ARRAY );
-	glEnable( GL_TEXTURE_2D );
-	glEnableClientState( GL_VERTEX_ARRAY );
-	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
-	glColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
-
-	/* no y-flip: framebuffer row 0 samples v=0, which is exactly the row
-	   order glReadPixels returns and glTexImage2D expects */
-	glMatrixMode( GL_PROJECTION );
-	glLoadIdentity();
-	glOrthof( 0, (float)t->sx, 0.0f, (float)t->sy, -100, 100 );
-	glViewport( 0, 0, t->sx, t->sy );
-	glMatrixMode( GL_MODELVIEW );
-	glLoadIdentity();
-
-	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
-	glClear( GL_COLOR_BUFFER_BIT );
-
-	umax = (float)t->width * t->ratex;
-	vmax = (float)t->height * t->ratey;
-	verts[0] = 0.0f;              verts[1] = 0.0f;
-	verts[2] = 0.0f;              verts[3] = (float)t->sy;
-	verts[4] = (float)t->sx;      verts[5] = 0.0f;
-	verts[6] = (float)t->sx;      verts[7] = (float)t->sy;
-	uvs[0] = 0.0f;   uvs[1] = 0.0f;
-	uvs[2] = 0.0f;   uvs[3] = vmax;
-	uvs[4] = umax;   uvs[5] = 0.0f;
-	uvs[6] = umax;   uvs[7] = vmax;
-	ChangeTex( t->texid );
-	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
-	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
-	glVertexPointer( 2, GL_FLOAT, 0, verts );
-	glTexCoordPointer( 2, GL_FLOAT, 0, uvs );
-	glDrawArrays( GL_TRIANGLE_STRIP, 0, 4 );
-
-	pix = (unsigned char *)mem_ini( (size_t)t->sx * (size_t)t->sy * 4 );
-	glReadPixels( 0, 0, t->sx, t->sy, GL_RGBA, GL_UNSIGNED_BYTE, pix );
-
-	/* restore the window surface + engine projection */
-	if ( appengine != NULL && appengine->surface != EGL_NO_SURFACE ) {
-		eglMakeCurrent( appengine->display, appengine->surface, appengine->surface, appengine->context );
-		ChangeTex( -1 );
-	}
-	glMatrixMode( GL_PROJECTION );
-	glLoadIdentity();
-	{
-		float ox = (float)_bgsx;
-		float oy = (float)_bgsy;
-		glOrthof( 0, ox, -oy, 0, -100, 100 );
-		glViewport( (GLint)_originX, (GLint)_originY, (GLsizei)(ox * _scaleX), (GLsizei)(oy * _scaleY) );
-	}
-	glMatrixMode( GL_MODELVIEW );
-	glLoadIdentity();
-	return pix;
-}
-
-static int hgio_bind_target( BMSCR *bm )
-{
-	if ( bm == NULL ) return 0;
-	if ( bm->type == HSPWND_TYPE_MAIN ) {
-		if ( bm->texid < 0 && bm->sx > 0 && bm->sy > 0 ) {
-			hgio_buffer( bm );		/* give the main screen a texture to render into */
-		}
-		if ( bm->texid >= 0 ) {
-			if ( hgio_bind_tex_fbo( bm, bm->texid, 0 ) ) {
-				main_fbo_texid = bm->texid;
-				return 1;
-			}
-		}
-		if ( cur_fbo_bm != NULL ) {
-			hgio_unbind_fbo();
-		}
-		return 1;
-	}
-	if ( !hgio_fbo_init() ) return 0;
-	if ( bm->type != HSPWND_TYPE_BUFFER && bm->type != HSPWND_TYPE_OFFSCREEN ) {
-		return 0;
-	}
-
-	int newly_created = 0;
-	if ( bm->texid < 0 ) {
-		if ( bm->sx <= 0 || bm->sy <= 0 ) return 0;
-		hgio_buffer( bm );
-		if ( bm->texid < 0 ) return 0;
-		newly_created = 1;
-	}
-	{
-		int r = hgio_bind_tex_fbo( bm, bm->texid, newly_created );
-#ifdef HBPORT_COPYLOG
-		if ( !r ) { static int n=0; if (n<20) { n++; Alertf("FBO-BINDFAIL bm=%p type=%d texid=%d %dx%d created=%d", (void*)bm, bm->type, bm->texid, bm->sx, bm->sy, newly_created); } }
-#endif
-		return r;
-	}
-}
-
-static void hgio_present_main_fbo( void )
-{
-	static int fcnt = 0;
-	fcnt++;
-	if ( main_fbo_texid >= 0 && (fcnt == 1 || fcnt == 60) ) {
-		TEXINF *mt_dbg = GetTex( main_fbo_texid );
-		unsigned char px1[4] = {0,0,0,0}, px2[4] = {0,0,0,0};
-		if ( mt_dbg && offscreen_fbo && p_glBindFramebufferOES && p_glFramebufferTexture2DOES ) {
-			p_glBindFramebufferOES( GL_FRAMEBUFFER_OES, offscreen_fbo );
-			p_glFramebufferTexture2DOES( GL_FRAMEBUFFER_OES, GL_COLOR_ATTACHMENT0_OES, GL_TEXTURE_2D, (GLuint)mt_dbg->texid, 0 );
-			glReadPixels( 400, 300, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px1 );
-			glReadPixels( 100, 100, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px2 );
-			p_glBindFramebufferOES( GL_FRAMEBUFFER_OES, 0 );
-		}
-		LOGI("present_main_fbo[%d]: px(400,300)=(%d,%d,%d,%d) px(100,100)=(%d,%d,%d,%d) err=0x%x",
-			fcnt, px1[0], px1[1], px1[2], px1[3], px2[0], px2[1], px2[2], px2[3], glGetError());
-	}
-	hgio_unbind_fbo();
-	if ( main_fbo_texid < 0 ) return;
-	TEXINF *mt = GetTex( main_fbo_texid );
-	if ( mt == NULL || mt->mode == TEXMODE_NONE ) return;
-
-	if ( _bgsx > 0 && _bgsy > 0 && _sizex > 0 && _sizey > 0 ) {
-		hgio_autoscale( 0 );
-	}
-
-	glViewport( 0, 0, _sizex, _sizey );
-	glClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
-	glClear( GL_COLOR_BUFFER_BIT );
-
-	float ox = (float)_bgsx;
-	float oy = (float)_bgsy;
-	_originX = ( _sizex - (ox * _scaleX) ) / 2;
-	_originY = ( _sizey - (oy * _scaleY) ) / 2;
-
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	glOrthof( 0, ox, -oy, 0, -100, 100 );
-	glViewport( (GLint)_originX, (GLint)_originY, (GLsizei)(ox * _scaleX), (GLsizei)(oy * _scaleY) );
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-
-	GLfloat verts[8] = {
-		0.0f, 0.0f,
-		0.0f, -oy,
-		ox,   0.0f,
-		ox,   -oy
-	};
-	GLfloat u1 = ox * mt->ratex;
-	GLfloat v1 = oy * mt->ratey;
-	GLfloat uvs[8] = {
-		0.0f, 0.0f,
-		0.0f, v1,
-		u1,   0.0f,
-		u1,   v1
-	};
-
-	glDisable(GL_BLEND);
-	glEnable(GL_TEXTURE_2D);
-	glDisableClientState(GL_COLOR_ARRAY);
-	glEnableClientState(GL_VERTEX_ARRAY);
-	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-	glColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
-	ChangeTex( mt->texid );
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, _filter);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, _filter);
-	glVertexPointer(2, GL_FLOAT, 0, verts);
-	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-}
-#else
-
-static int hgio_bind_target( BMSCR *bm ) { return (bm != NULL && bm->type == HSPWND_TYPE_MAIN); }
-static void hgio_present_main_fbo( void ) {}
-#endif
-
 int hgio_gsel( BMSCR *bm )
 {
-	//		gsel(描画先変更)
+	//		gsel(描画先変更) 未実装
 	//
-#ifdef HSPNDK
-	hgio_unbind_fbo();
-	return 0;
-#else
 	hgio_render_end();
 	return 0;
-#endif
 }
 
 
@@ -1250,10 +710,6 @@ static void setColorTex_mulcolor( float alpha )
 	}
 }
 
-#ifdef HSPNDK
-extern "C" void glBlendEquationOES(GLenum mode);
-#endif
-
 static void setBlendMode( int mode )
 {
 	// mode=2 はアルファあり半透明レート無効なのでアルファを 1.0 で埋める
@@ -1267,27 +723,18 @@ static void setBlendMode( int mode )
 #ifdef HSPIOS
             glBlendEquationOES(GL_FUNC_ADD_OES);
 #endif
-#ifdef HSPNDK
-            glBlendEquationOES(GL_FUNC_ADD_OES);
-#endif
             glBlendFunc(GL_SRC_ALPHA,GL_ONE);
             break;
-        case 6:                     //multiply (matches HSP win32: ZERO / INVSRCCOLOR)
+        case 6:                     //sub
             glEnable(GL_BLEND);
 #ifdef HSPIOS
-            glBlendEquationOES(GL_FUNC_ADD_OES);
+            glBlendEquationOES(GL_FUNC_REVERSE_SUBTRACT_OES);
 #endif
-#ifdef HSPNDK
-            glBlendEquationOES(GL_FUNC_ADD_OES);
-#endif
-            glBlendFunc(GL_ZERO,GL_ONE_MINUS_SRC_COLOR);
+            glBlendFunc(GL_SRC_ALPHA,GL_ONE);
             break;
         default:                    //normal blend
             glEnable(GL_BLEND);
 #ifdef HSPIOS
-            glBlendEquationOES(GL_FUNC_ADD_OES);
-#endif
-#ifdef HSPNDK
             glBlendEquationOES(GL_FUNC_ADD_OES);
 #endif
             glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
@@ -1301,9 +748,8 @@ static void hgio_setTexBlendMode( int mode, int aval )
     //ブレンドモード設定
 	setBlendMode( mode );
 
-        if ( mode <= 1 ) {
+    if ( mode <= 1 ) {
         glDisableClientState(GL_COLOR_ARRAY);
-        glColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
 	} else {
 		GLfloat alpha;
 	    if ( mode >= 3 ) {
@@ -1384,20 +830,6 @@ int hgio_getDesktopHeight( void )
 }
 
 
-//	Physical display size (the EGL surface), as opposed to the logical
-//	HSP view size that hgio_view() overwrites _bgsx/_bgsy with.
-int hgio_getDisplayWidth( void )
-{
-	return appengine ? (int)appengine->width : 0;
-}
-
-
-int hgio_getDisplayHeight( void )
-{
-	return appengine ? (int)appengine->height : 0;
-}
-
-
 void hgio_setfilter( int type, int opt )
 {
 	hgio_setFilterMode( type );
@@ -1419,12 +851,137 @@ int hgio_title( char *str1 )
 	return 0;
 }
 
+int hgio_stick( int actsw )
+{
+	int ckey = 0;
+#if defined(HSPLINUX) || defined(HSPEMSCRIPTEN)
+#ifndef HSPRASPBIAN
+	if ( get_key_state(SDL_SCANCODE_LEFT) )  ckey|=1;		// [left]
+	if ( get_key_state(SDL_SCANCODE_UP) )    ckey|=1<<1;		// [up]
+	if ( get_key_state(SDL_SCANCODE_RIGHT) ) ckey|=1<<2;		// [right]
+	if ( get_key_state(SDL_SCANCODE_DOWN) )  ckey|=1<<3;		// [down]
+	if ( get_key_state(SDL_SCANCODE_SPACE) ) ckey|=1<<4;		// [spc]
+	if ( get_key_state(SDL_SCANCODE_RETURN) )ckey|=1<<5;		// [ent]
+	if ( get_key_state(SDL_SCANCODE_LCTRL) || get_key_state(SDL_SCANCODE_RCTRL) ) ckey|=1<<6;		// [ctrl]
+	if ( get_key_state(SDL_SCANCODE_ESCAPE) )ckey|=1<<7;	// [esc]
+	if ( mouse_btn & SDL_BUTTON_LMASK ) ckey|=1<<8;	// mouse_l
+	if ( mouse_btn & SDL_BUTTON_RMASK ) ckey|=1<<9;	// mouse_r
+	if ( get_key_state(SDL_SCANCODE_TAB) )   ckey|=1<<10;	// [tab]
+	
+	if ( get_key_state(SDL_SCANCODE_Z) )     ckey|=1<<11;
+	if ( get_key_state(SDL_SCANCODE_X) )     ckey|=1<<12;
+	if ( get_key_state(SDL_SCANCODE_C) )     ckey|=1<<13;
+	
+	if ( get_key_state(SDL_SCANCODE_A) )     ckey|=1<<14;
+	if ( get_key_state(SDL_SCANCODE_W) )     ckey|=1<<15;
+	if ( get_key_state(SDL_SCANCODE_D) )     ckey|=1<<16;
+	if ( get_key_state(SDL_SCANCODE_S) )     ckey|=1<<17;
+#else
+	if ( get_key_state(37) ) ckey|=1;		// [left]
+	if ( get_key_state(38) ) ckey|=2;		// [up]
+	if ( get_key_state(39) ) ckey|=4;		// [right]
+	if ( get_key_state(40) ) ckey|=8;		// [down]
+	if ( get_key_state(32) ) ckey|=16;		// [spc]
+	if ( get_key_state(13) ) ckey|=32;		// [ent]
+	if ( get_key_state(17) ) ckey|=64;		// [ctrl]
+	if ( get_key_state(27) ) ckey|=128;		// [esc]
+	if ( get_key_state(1) )  ckey|=256;		// mouse_l
+	if ( get_key_state(2) )  ckey|=512;		// mouse_r
+	if ( get_key_state(9) )  ckey|=1024;	// [tab]
+#endif
+
+#elif defined(HSPNDK)
+	/* Android: the native input handler feeds key state through hgio_setkey() */
+	if ( hgio_getkey(37) ) ckey|=1;
+	if ( hgio_getkey(38) ) ckey|=2;
+	if ( hgio_getkey(39) ) ckey|=4;
+	if ( hgio_getkey(40) ) ckey|=8;
+	if ( hgio_getkey(32) ) ckey|=16;
+	if ( hgio_getkey(13) ) ckey|=32;
+	if ( hgio_getkey(17) ) ckey|=64;
+	if ( hgio_getkey(27) ) ckey|=128;
+	if ( mouse_btn ) ckey|=256;
+	if ( hgio_getkey(9) )  ckey|=1024;
+	if ( hgio_getkey(90) ) ckey|=1<<11;
+	if ( hgio_getkey(88) ) ckey|=1<<12;
+	if ( hgio_getkey(67) ) ckey|=1<<13;
+	if ( hgio_getkey(65) ) ckey|=1<<14;
+	if ( hgio_getkey(87) ) ckey|=1<<15;
+	if ( hgio_getkey(68) ) ckey|=1<<16;
+	if ( hgio_getkey(83) ) ckey|=1<<17;
+#else
+	if ( mouse_btn ) ckey|=256;	// mouse_l
+#endif
+	return ckey;
+}
+
+#if defined(HSPLINUX) || defined(HSPEMSCRIPTEN)
+#ifndef HSPRASPBIAN
+static const unsigned int key_map[256]={
+	/* 0- */
+	0, 0, 0, 3, 0, 0, 0, 0, SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_TAB, 0, 0, 12, SDL_SCANCODE_RETURN, 0, 0,
+	0, 0, 0, SDL_SCANCODE_PAUSE, SDL_SCANCODE_CAPSLOCK, 0, 0, 0, 0, 0, 0, SDL_SCANCODE_ESCAPE, 0, 0, 0, 0,
+	/* 32- */
+	SDL_SCANCODE_SPACE, SDL_SCANCODE_PAGEUP, SDL_SCANCODE_PAGEDOWN, SDL_SCANCODE_END, SDL_SCANCODE_HOME,
+	SDL_SCANCODE_LEFT, SDL_SCANCODE_UP, SDL_SCANCODE_RIGHT, SDL_SCANCODE_DOWN, 0, SDL_SCANCODE_PRINTSCREEN, 0, 0, SDL_SCANCODE_INSERT, SDL_SCANCODE_DELETE, SDL_SCANCODE_HELP,
+	/* 48- */
+	SDL_SCANCODE_0, SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3, SDL_SCANCODE_4, SDL_SCANCODE_5, SDL_SCANCODE_6, SDL_SCANCODE_7, SDL_SCANCODE_8, SDL_SCANCODE_9,
+	0, 0, 0, 0, 0, 0, 0,
+	/* 65- */
+	SDL_SCANCODE_A, SDL_SCANCODE_B, SDL_SCANCODE_C, SDL_SCANCODE_D, SDL_SCANCODE_E, SDL_SCANCODE_F, SDL_SCANCODE_G, SDL_SCANCODE_H, SDL_SCANCODE_I,
+	SDL_SCANCODE_J, SDL_SCANCODE_K, SDL_SCANCODE_L, SDL_SCANCODE_M, SDL_SCANCODE_N, SDL_SCANCODE_O, SDL_SCANCODE_P, SDL_SCANCODE_Q, SDL_SCANCODE_R,
+	SDL_SCANCODE_S, SDL_SCANCODE_T, SDL_SCANCODE_U, SDL_SCANCODE_V, SDL_SCANCODE_W, SDL_SCANCODE_X, SDL_SCANCODE_Y, SDL_SCANCODE_Z,
+	/* 91- */
+	SDL_SCANCODE_LGUI, SDL_SCANCODE_RGUI, 0, 0, 0,
+	SDL_SCANCODE_KP_0, SDL_SCANCODE_KP_1, SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_3, SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_5, SDL_SCANCODE_KP_6, SDL_SCANCODE_KP_7, SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_9,
+	SDL_SCANCODE_KP_MULTIPLY, SDL_SCANCODE_KP_PLUS, 0, SDL_SCANCODE_KP_MINUS, SDL_SCANCODE_KP_PERIOD, SDL_SCANCODE_KP_DIVIDE, 
+	/* 112- */
+	SDL_SCANCODE_F1, SDL_SCANCODE_F2, SDL_SCANCODE_F3, SDL_SCANCODE_F4, SDL_SCANCODE_F5, SDL_SCANCODE_F6, SDL_SCANCODE_F7, SDL_SCANCODE_F8, SDL_SCANCODE_F9, SDL_SCANCODE_F10,
+	SDL_SCANCODE_F11, SDL_SCANCODE_F12, SDL_SCANCODE_F13, SDL_SCANCODE_F14, SDL_SCANCODE_F15, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	/* 136- */
+	0, 0, 0, 0, 0, 0, 0, 0, SDL_SCANCODE_NUMLOCKCLEAR, 145,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	/* 160- */
+	SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL, SDL_SCANCODE_LALT, SDL_SCANCODE_RALT,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	/* 186- */
+	SDL_SCANCODE_SEMICOLON, SDL_SCANCODE_SEMICOLON, SDL_SCANCODE_COMMA, SDL_SCANCODE_MINUS, SDL_SCANCODE_PERIOD, SDL_SCANCODE_SLASH, 0, 
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	/* 219- */
+	SDL_SCANCODE_LEFTBRACKET, SDL_SCANCODE_BACKSLASH, SDL_SCANCODE_RIGHTBRACKET, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+};
+
+bool hgio_getkey( int kcode )
+{
+	bool res = false;
+	switch( kcode ){
+		case 1: res = (mouse_btn & SDL_BUTTON_LMASK) > 0; break;
+		case 2: res = (mouse_btn & SDL_BUTTON_RMASK) > 0; break;
+		case 4: res = (mouse_btn & SDL_BUTTON_MMASK) > 0; break;
+		case 5: res = (mouse_btn & SDL_BUTTON_X1MASK) > 0; break;
+		case 6: res = (mouse_btn & SDL_BUTTON_X2MASK) > 0; break;
+		case 16: res = get_key_state(SDL_SCANCODE_LSHIFT) | get_key_state(SDL_SCANCODE_RSHIFT); break;
+		case 17: res = get_key_state(SDL_SCANCODE_LCTRL) | get_key_state(SDL_SCANCODE_RCTRL); break;
+		case 18: res = get_key_state(SDL_SCANCODE_LALT) | get_key_state(SDL_SCANCODE_RALT); break;
+		default: res = get_key_state( key_map[ kcode & 255 ] ); break;
+	}
+	return res;
+}
+#else
+bool hgio_getkey( int kcode )
+{
+	return get_key_state( kcode );
+}
+#endif
+
+#endif
+
+
+
+
 #ifdef HSPNDK
-/* ---- on-screen touch pad ------------------------------------------------
-   Elona is keyboard-driven (individually `stick`/`getkey`), so the native input
-   handler turns two zones of the game rect into key state: the left half is an
-   8-way stick holding arrow keys, the two circles on the right are Enter and
-   Esc. This draws those zones over the frame. */
 static int   tp_ui_active = 0;
 static float tp_ui_ox, tp_ui_oy, tp_ui_dx, tp_ui_dy;
 
@@ -1542,142 +1099,6 @@ static void hgio_draw_touchpad( void )
 	glDisable( GL_BLEND );
 	glEnable( GL_TEXTURE_2D );
 }
-#endif
-
-#ifdef HSPNDK
-
-int hgio_stick( int actsw )
-{
-	int ckey = 0;
-#if defined(HSPLINUX) || defined(HSPEMSCRIPTEN)
-#ifndef HSPRASPBIAN
-	if ( get_key_state(SDL_SCANCODE_LEFT) )  ckey|=1;		// [left]
-	if ( get_key_state(SDL_SCANCODE_UP) )    ckey|=1<<1;		// [up]
-	if ( get_key_state(SDL_SCANCODE_RIGHT) ) ckey|=1<<2;		// [right]
-	if ( get_key_state(SDL_SCANCODE_DOWN) )  ckey|=1<<3;		// [down]
-	if ( get_key_state(SDL_SCANCODE_SPACE) ) ckey|=1<<4;		// [spc]
-	if ( get_key_state(SDL_SCANCODE_RETURN) )ckey|=1<<5;		// [ent]
-	if ( get_key_state(SDL_SCANCODE_LCTRL) || get_key_state(SDL_SCANCODE_RCTRL) ) ckey|=1<<6;		// [ctrl]
-	if ( get_key_state(SDL_SCANCODE_ESCAPE) )ckey|=1<<7;	// [esc]
-	if ( mouse_btn & SDL_BUTTON_LMASK ) ckey|=1<<8;	// mouse_l
-	if ( mouse_btn & SDL_BUTTON_RMASK ) ckey|=1<<9;	// mouse_r
-	if ( get_key_state(SDL_SCANCODE_TAB) )   ckey|=1<<10;	// [tab]
-	
-	if ( get_key_state(SDL_SCANCODE_Z) )     ckey|=1<<11;
-	if ( get_key_state(SDL_SCANCODE_X) )     ckey|=1<<12;
-	if ( get_key_state(SDL_SCANCODE_C) )     ckey|=1<<13;
-	
-	if ( get_key_state(SDL_SCANCODE_A) )     ckey|=1<<14;
-	if ( get_key_state(SDL_SCANCODE_W) )     ckey|=1<<15;
-	if ( get_key_state(SDL_SCANCODE_D) )     ckey|=1<<16;
-	if ( get_key_state(SDL_SCANCODE_S) )     ckey|=1<<17;
-#else
-	if ( get_key_state(37) ) ckey|=1;		// [left]
-	if ( get_key_state(38) ) ckey|=2;		// [up]
-	if ( get_key_state(39) ) ckey|=4;		// [right]
-	if ( get_key_state(40) ) ckey|=8;		// [down]
-	if ( get_key_state(32) ) ckey|=16;		// [spc]
-	if ( get_key_state(13) ) ckey|=32;		// [ent]
-	if ( get_key_state(17) ) ckey|=64;		// [ctrl]
-	if ( get_key_state(27) ) ckey|=128;		// [esc]
-	if ( get_key_state(1) )  ckey|=256;		// mouse_l
-	if ( get_key_state(2) )  ckey|=512;		// mouse_r
-	if ( get_key_state(9) )  ckey|=1024;	// [tab]
-#endif
-
-#elif defined(HSPNDK)
-	// Android touch overlay feeds key state through hgio_setkey()
-	if ( hgio_getkey(37) ) ckey|=1;		// [left]
-	if ( hgio_getkey(38) ) ckey|=2;		// [up]
-	if ( hgio_getkey(39) ) ckey|=4;		// [right]
-	if ( hgio_getkey(40) ) ckey|=8;		// [down]
-	if ( hgio_getkey(32) ) ckey|=16;	// [spc]
-	if ( hgio_getkey(13) ) ckey|=32;	// [ent]
-	if ( hgio_getkey(17) ) ckey|=64;	// [ctrl]
-	if ( hgio_getkey(27) ) ckey|=128;	// [esc]
-	if ( mouse_btn ) ckey|=256;	// mouse_l
-	if ( hgio_getkey(9) )  ckey|=1024;	// [tab]
-	if ( hgio_getkey(90) ) ckey|=1<<11;	// Z
-	if ( hgio_getkey(88) ) ckey|=1<<12;	// X
-	if ( hgio_getkey(67) ) ckey|=1<<13;	// C
-	if ( hgio_getkey(65) ) ckey|=1<<14;	// A
-	if ( hgio_getkey(87) ) ckey|=1<<15;	// W
-	if ( hgio_getkey(68) ) ckey|=1<<16;	// D
-	if ( hgio_getkey(83) ) ckey|=1<<17;	// S
-#else
-	if ( mouse_btn ) ckey|=256;	// mouse_l
-#endif
-	return ckey;
-}
-
-#if defined(HSPLINUX) || defined(HSPEMSCRIPTEN)
-#ifndef HSPRASPBIAN
-static const unsigned int key_map[256]={
-	/* 0- */
-	0, 0, 0, 3, 0, 0, 0, 0, SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_TAB, 0, 0, 12, SDL_SCANCODE_RETURN, 0, 0,
-	0, 0, 0, SDL_SCANCODE_PAUSE, SDL_SCANCODE_CAPSLOCK, 0, 0, 0, 0, 0, 0, SDL_SCANCODE_ESCAPE, 0, 0, 0, 0,
-	/* 32- */
-	SDL_SCANCODE_SPACE, SDL_SCANCODE_PAGEUP, SDL_SCANCODE_PAGEDOWN, SDL_SCANCODE_END, SDL_SCANCODE_HOME,
-	SDL_SCANCODE_LEFT, SDL_SCANCODE_UP, SDL_SCANCODE_RIGHT, SDL_SCANCODE_DOWN, 0, SDL_SCANCODE_PRINTSCREEN, 0, 0, SDL_SCANCODE_INSERT, SDL_SCANCODE_DELETE, SDL_SCANCODE_HELP,
-	/* 48- */
-	SDL_SCANCODE_0, SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3, SDL_SCANCODE_4, SDL_SCANCODE_5, SDL_SCANCODE_6, SDL_SCANCODE_7, SDL_SCANCODE_8, SDL_SCANCODE_9,
-	0, 0, 0, 0, 0, 0, 0,
-	/* 65- */
-	SDL_SCANCODE_A, SDL_SCANCODE_B, SDL_SCANCODE_C, SDL_SCANCODE_D, SDL_SCANCODE_E, SDL_SCANCODE_F, SDL_SCANCODE_G, SDL_SCANCODE_H, SDL_SCANCODE_I,
-	SDL_SCANCODE_J, SDL_SCANCODE_K, SDL_SCANCODE_L, SDL_SCANCODE_M, SDL_SCANCODE_N, SDL_SCANCODE_O, SDL_SCANCODE_P, SDL_SCANCODE_Q, SDL_SCANCODE_R,
-	SDL_SCANCODE_S, SDL_SCANCODE_T, SDL_SCANCODE_U, SDL_SCANCODE_V, SDL_SCANCODE_W, SDL_SCANCODE_X, SDL_SCANCODE_Y, SDL_SCANCODE_Z,
-	/* 91- */
-	SDL_SCANCODE_LGUI, SDL_SCANCODE_RGUI, 0, 0, 0,
-	SDL_SCANCODE_KP_0, SDL_SCANCODE_KP_1, SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_3, SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_5, SDL_SCANCODE_KP_6, SDL_SCANCODE_KP_7, SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_9,
-	SDL_SCANCODE_KP_MULTIPLY, SDL_SCANCODE_KP_PLUS, 0, SDL_SCANCODE_KP_MINUS, SDL_SCANCODE_KP_PERIOD, SDL_SCANCODE_KP_DIVIDE, 
-	/* 112- */
-	SDL_SCANCODE_F1, SDL_SCANCODE_F2, SDL_SCANCODE_F3, SDL_SCANCODE_F4, SDL_SCANCODE_F5, SDL_SCANCODE_F6, SDL_SCANCODE_F7, SDL_SCANCODE_F8, SDL_SCANCODE_F9, SDL_SCANCODE_F10,
-	SDL_SCANCODE_F11, SDL_SCANCODE_F12, SDL_SCANCODE_F13, SDL_SCANCODE_F14, SDL_SCANCODE_F15, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	/* 136- */
-	0, 0, 0, 0, 0, 0, 0, 0, SDL_SCANCODE_NUMLOCKCLEAR, 145,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	/* 160- */
-	SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL, SDL_SCANCODE_LALT, SDL_SCANCODE_RALT,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	/* 186- */
-	SDL_SCANCODE_SEMICOLON, SDL_SCANCODE_SEMICOLON, SDL_SCANCODE_COMMA, SDL_SCANCODE_MINUS, SDL_SCANCODE_PERIOD, SDL_SCANCODE_SLASH, 0, 
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	/* 219- */
-	SDL_SCANCODE_LEFTBRACKET, SDL_SCANCODE_BACKSLASH, SDL_SCANCODE_RIGHTBRACKET, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-};
-
-bool hgio_getkey( int kcode )
-{
-	bool res = false;
-	switch( kcode ){
-		case 1: res = (mouse_btn & SDL_BUTTON_LMASK) > 0; break;
-		case 2: res = (mouse_btn & SDL_BUTTON_RMASK) > 0; break;
-		case 4: res = (mouse_btn & SDL_BUTTON_MMASK) > 0; break;
-		case 5: res = (mouse_btn & SDL_BUTTON_X1MASK) > 0; break;
-		case 6: res = (mouse_btn & SDL_BUTTON_X2MASK) > 0; break;
-		case 16: res = get_key_state(SDL_SCANCODE_LSHIFT) | get_key_state(SDL_SCANCODE_RSHIFT); break;
-		case 17: res = get_key_state(SDL_SCANCODE_LCTRL) | get_key_state(SDL_SCANCODE_RCTRL); break;
-		case 18: res = get_key_state(SDL_SCANCODE_LALT) | get_key_state(SDL_SCANCODE_RALT); break;
-		default: res = get_key_state( key_map[ kcode & 255 ] ); break;
-	}
-	return res;
-}
-#else
-bool hgio_getkey( int kcode )
-{
-	return get_key_state( kcode );
-}
-#endif
-
-#endif
-
-
-
-
-#endif
-#ifdef HSPNDK
 /* Key state for the Android backend: the native input handler (key events and
    the on-screen pad) calls hgio_setkey; getkey/stick read it. The latch keeps a
    press that arrives and is released inside one slow frame visible once. It is
@@ -1891,7 +1312,7 @@ void hgio_line( BMSCR *bm, float x, float y )
 	//		(ラインの座標は必要な数だけhgio_line2を呼び出す)
 	//
 	if ( bm == NULL ) return;
-	if ( !hgio_bind_target( bm ) ) return;
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
 
 	setCurrentColor(_line_colors,2);
 
@@ -1932,7 +1353,7 @@ void hgio_boxfAlpha(BMSCR *bm, float x1, float y1, float x2, float y2, int alpha
 	//		矩形描画
 	//
 	if ( bm == NULL ) return;
-	if ( !hgio_bind_target( bm ) ) return;
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
 
 	ChangeTex( -1 );
 
@@ -1974,7 +1395,7 @@ void hgio_circle( BMSCR *bm, float x1, float y1, float x2, float y2, int mode )
 	//
 	float xx,yy,rx,ry;
 	if ( bm == NULL ) return;
-	if ( !hgio_bind_target( bm ) ) return;
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
 
 	rx = ((float)abs(x2-x1))*0.5f;
 	ry = ((float)abs(y2-y1))*0.5f;
@@ -1996,7 +1417,7 @@ void hgio_circle( BMSCR *bm, float x1, float y1, float x2, float y2, int mode )
 void hgio_fillrot( BMSCR *bm, float x, float y, float sx, float sy, float ang )
 {
 	if ( bm == NULL ) return;
-	if ( !hgio_bind_target( bm ) ) return;
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
     
 	GLfloat colors[16];
     GLfloat *flp;
@@ -2187,7 +1608,6 @@ void hgio_fontcopy( BMSCR *bm, float distx, float disty, float ratex, float rate
 
     if ( mode <= 1 ) {
         glDisableClientState(GL_COLOR_ARRAY);
-        glColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
 	} else {
 		GLfloat alpha;
 	    if ( mode >= 3 ) {
@@ -2211,63 +1631,14 @@ void hgio_fontcopy( BMSCR *bm, float distx, float disty, float ratex, float rate
 }
 
 
-/* HSP colour-key helper for the copy paths.
-
-   gmode 2 selects alpha blending with the black key that RegistTexMem /
-   OverlayTex already bake into the alpha channel at load time, so the raw
-   texture is used as-is.  gmode 4 keys the destination buffer's current
-   `color` (e.g. white for wall sheets, teal for PCC bodies); the keyed
-   copy comes from the texture cache.  Falls back to the raw texture when
-   no keyed copy can be made (memory/font textures, empty buffers). */
-static TEXINF *hgio_keytex( BMSCR *bm, TEXINF *tex, int srcid )
-{
-    int kid;
-    if ( bm == NULL || tex == NULL ) return tex;
-    if ( bm->gmode != 4 ) return tex;
-    kid = GetKeyedTex( srcid, bm->color & 0xffffff );
-    { static int kn=0; if (kn<60) { kn++; Alertf("KEYDBG gm%d col=%06x src=%d name=%s kid=%d", bm->gmode, bm->color & 0xffffff, srcid, tex->srcname, kid); } }
-    if ( kid < 0 ) return tex;
-    tex = GetTex( kid );
-    if ( tex->mode == TEXMODE_NONE ) return GetTex( srcid );
-    return tex;
-}
-
-
 void hgio_copy( BMSCR *bm, short xx, short yy, short srcsx, short srcsy, BMSCR *bmsrc, float s_psx, float s_psy )
 {
 	//		画像コピー
 	//		texid内の(xx,yy)-(xx+srcsx,yy+srcsy)を現在の画面に(psx,psy)サイズでコピー
 	//		カレントポジション、描画モードはBMSCRから取得
 	//
-#ifdef HSPNDK
-	{ static int cn = 0; if ( cn < 40 ) { cn++; LOGI( "COPY dst(t%d %dx%d) src(t%d %dx%d tex%d) rect(%d,%d %dx%d) gm%d", bm?bm->type:-1, bm?bm->sx:0, bm?bm->sy:0, bmsrc?bmsrc->type:-1, bmsrc?bmsrc->sx:0, bmsrc?bmsrc->sy:0, bmsrc?bmsrc->texid:-99, xx, yy, srcsx, srcsy, bm?bm->gmode:-1 ); } }
-#endif
-#ifdef HSPNDK
-	{ static int cn = 0; if ( cn < 40 ) { cn++; LOGI( "COPY dst(t%d %dx%d) src(t%d %dx%d tex%d) rect(%d,%d %dx%d) gm%d", bm?bm->type:-1, bm?bm->sx:0, bm?bm->sy:0, bmsrc?bmsrc->type:-1, bmsrc?bmsrc->sx:0, bmsrc?bmsrc->sy:0, bmsrc?bmsrc->texid:-99, xx, yy, srcsx, srcsy, bm?bm->gmode:-1 ); } }
-#endif
-	if ( bm == NULL || bmsrc == NULL || bmsrc->texid < 0 ) {
-#ifdef HBPORT_COPYLOG
-		{ static int n=0; if (n<40) { n++; Alertf("COPY-REJECT bm=%p src=%p srcid=%d", bm, bmsrc, bmsrc?bmsrc->texid:-99); } }
-#endif
-		return;
-	}
-#ifdef HSPNDK
-	int self_copy = (bm == bmsrc && bm->type != HSPWND_TYPE_MAIN);
-	int self_old_tex = -1;
-	int self_new_tex = -1;
-	if ( self_copy ) {
-		self_old_tex = bm->texid;
-		self_new_tex = MakeEmptyTexBuffer( bm->sx > 0 ? bm->sx : _bgsx, bm->sy > 0 ? bm->sy : _bgsy );
-		if ( self_new_tex < 0 ) return;
-
-	} else
-#endif
-	if ( !hgio_bind_target( bm ) ) {
-#ifdef HBPORT_COPYLOG
-		{ static int n=0; if (n<40) { n++; Alertf("COPY-NOBIND dsttype=%d dst=%dx%d texid=%d", bm->type, bm->sx, bm->sy, bm->texid); } }
-#endif
-		return;
-	}
+	if ( bm == NULL ) return;
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
 
 	TEXINF *tex = GetTex( bmsrc->texid );
 	if ( tex->mode == TEXMODE_NONE ) return;
@@ -2339,44 +1710,8 @@ void hgio_copy( BMSCR *bm, short xx, short yy, short srcsx, short srcsy, BMSCR *
     glVertexPointer( 2, GL_FLOAT,0,vertf2D );
     glTexCoordPointer( 2,GL_FLOAT,0,uvf2D );
 
-#ifdef HSPDRAWDBG
-	{
-		static int clogn = 0;
-		if ( clogn < 300 ) {
-			clogn++;
-			LOGI( "DBGCOPY d(t%d %dx%d tex%d) at(%d,%d) s(t%d %dx%d tex%d) rect(%d,%d %dx%d) ps(%g,%g) gm%d self%d curfbo%d fbo%d",
-				bm->type, bm->sx, bm->sy, bm->texid, (int)bm->cx, (int)bm->cy,
-				bmsrc->type, bmsrc->sx, bmsrc->sy, bmsrc->texid,
-				xx, yy, srcsx, srcsy, psx, psy, bm->gmode, self_copy, cur_fbo_tex, fbo_bound );
-			{
-				GLenum e = glGetError();
-				if ( e != GL_NO_ERROR ) LOGI( "DBGCOPY glerr 0x%x", e );
-			}
-		}
-	}
-#endif
-#ifdef HBPORT_COPYLOG
-	{
-		static int clogn = 0;
-		if ( clogn < 6000 ) {
-			clogn++;
-			Alertf( "COPY dst(t%d %dx%d) at(%d,%d) src(t%d %dx%d pad%dx%d) rect(%d,%d %dx%d) ps(%g,%g) gm%d",
-				bm->type, bm->sx, bm->sy, (int)bm->cx, (int)bm->cy,
-				bmsrc->texid, bmsrc->sx, bmsrc->sy, tex->sx, tex->sy,
-				xx, yy, srcsx, srcsy, psx, psy, bm->gmode );
-		}
-	}
-#endif
-
 	hgio_setTexBlendMode( bm->gmode, bm->gfrate );
     glDrawArrays(GL_TRIANGLE_STRIP,0,4);
-#ifdef HSPNDK
-	if ( self_copy ) {
-		hgio_unbind_fbo();
-		bm->texid = self_new_tex;
-		DeleteTex( self_old_tex );
-	}
-#endif
 }
 
 
@@ -2387,7 +1722,7 @@ void hgio_copyrot( BMSCR *bm, short xx, short yy, short srcsx, short srcsy, floa
 	//		カレントポジション、描画モードはBMSCRから取得
 	//
 	if ( bm == NULL ) return;
-	if ( bm->type != HSPWND_TYPE_MAIN ) { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
 
 	TEXINF *tex = GetTex( bmsrc->texid );
 	if ( tex->mode == TEXMODE_NONE ) return;
@@ -2492,7 +1827,7 @@ void hgio_square_tex( BMSCR *bm, int *posx, int *posy, BMSCR *bmsrc, int *uvx, i
 	//		四角形(square)テクスチャ描画
 	//
 	if ( bm == NULL ) return;
-	if ( bm->type != HSPWND_TYPE_MAIN ) { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
 
 	TEXINF *tex = GetTex( bmsrc->texid );
 	if ( tex->mode == TEXMODE_NONE ) return;
@@ -2542,7 +1877,7 @@ void hgio_square( BMSCR *bm, int *posx, int *posy, int *color )
     GLfloat *flp;
 
 	if ( bm == NULL ) return;
-	if ( !hgio_bind_target( bm ) ) return;
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
 
     flp = vertf2D;
 
@@ -2591,8 +1926,8 @@ int hgio_celputmulti( BMSCR *bm, int *xpos, int *ypos, int *cel, int count, BMSC
 	int xx,yy;
 	int total;
 
-	if ( bm == NULL || bmsrc == NULL || bmsrc->texid < 0 ) return 0;
-	if ( !hgio_bind_target( bm ) ) return 0;
+	if ( bm == NULL ) return 0;
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
 
 	total =0;
 
@@ -2839,9 +2174,8 @@ int hgio_mes(BMSCR* bm, char* msg)
 	//		mes,print 文字表示
 	//
 	int xsize, ysize;
-	if (bm == NULL) return -1;
-	if (bm->type == HSPWND_TYPE_MAIN && drawflag == 0) hgio_render_start();
-	if (!hgio_bind_target(bm)) return -1;
+	if ((bm->type != HSPWND_TYPE_MAIN) && (bm->type != HSPWND_TYPE_OFFSCREEN)) return -1;
+	if (drawflag == 0) hgio_render_start();
 
 	// print per line
 	if (bm->vp_flag == BMSCR_VPFLAG_NOUSE) {
@@ -2898,9 +2232,8 @@ int hgio_mestex(BMSCR *bm, texmesPos *tpos)
 	int tx, ty;
 	int xsize, ysize;
 	int esx, esy;
-	if (bm == NULL) return -1;
-	if (bm->type == HSPWND_TYPE_MAIN && drawflag == 0) hgio_render_start();
-	if (!hgio_bind_target(bm)) return -1;
+	if ((bm->type != HSPWND_TYPE_MAIN) && (bm->type != HSPWND_TYPE_OFFSCREEN)) return -1;
+	if (drawflag == 0) hgio_render_start();
 
 	// print per line
 	orgx = bm->cx;
@@ -3066,8 +2399,6 @@ int hgio_render_start( void )
 		hgio_render_end();
 	}
 
-	hgio_unbind_fbo();
-
 #ifdef HSPIOS
     gb_render_start();
 #endif
@@ -3086,8 +2417,6 @@ int hgio_render_end( void )
 	res = 0;
 	if ( drawflag == 0 ) return 0;
 
-	hgio_unbind_fbo();
-
 #ifdef HSPIOS
     gb_render_end();
 #endif
@@ -3105,36 +2434,9 @@ int hgio_render_end( void )
 	//hgio_setColor( 0xffffff );
 	//hgio_fcopy( 0,80,  0, 0, 256, 128, font_texid, 0xffffff );
 
-#ifdef HSPNDK
-    {
-        static int swap_behavior_set = 0;
-        if ( !swap_behavior_set && appengine->display && appengine->surface ) {
-            eglSurfaceAttrib( appengine->display, appengine->surface, EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED );
-            swap_behavior_set = 1;
-        }
-    }
-	hgio_draw_touchpad();
-#endif
-#ifdef HSPNDK
-	hgio_present_main_fbo();
-#endif
 
-    {
-        static int sn = 0;
-        if ( sn < 4 ) {
-            unsigned char px[4] = {0,0,0,0};
-            GLint vp[4] = {0,0,0,0};
-            sn++;
-            glGetIntegerv( GL_VIEWPORT, vp );
-            glReadPixels( vp[0] + vp[2]/2, vp[1] + vp[3]/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px );
-            LOGI( "swapdbg pre px=%d,%d,%d,%d err=0x%x", px[0],px[1],px[2],px[3], glGetError() );
-        }
-    }
-    {
-        EGLBoolean ok = eglSwapBuffers( appengine->display, appengine->surface );
-        static int sn = 0;
-        if ( sn < 4 ) { sn++; LOGI( "swapdbg ok=%d err=0x%x", (int)ok, eglGetError() ); }
-    }
+    hgio_draw_touchpad();
+    eglSwapBuffers(appengine->display, appengine->surface);
 #endif
 
 #if defined(HSPEMSCRIPTEN)
@@ -3163,25 +2465,12 @@ int hgio_render_end( void )
 void hgio_screen( BMSCR *bm )
 {
     mainbm = bm;
-#ifdef HSPNDK
-    if ( bm != NULL && bm->type == HSPWND_TYPE_MAIN && bm->sx > 0 && bm->sy > 0 ) {
-        if ( _bgsx != bm->sx || _bgsy != bm->sy ) {
-            hgio_view( bm->sx, bm->sy );
-            if ( _sizex > 0 && _sizey > 0 ) {
-                hgio_autoscale( 0 );
-            }
-        }
-    }
-#endif
 }
 
 
 void hgio_delscreen( BMSCR *bm )
 {
 	if ( bm->flag == BMSCR_FLAG_NOUSE ) return;
-#ifdef HSPNDK
-	if ( cur_fbo_bm == bm ) hgio_unbind_fbo();
-#endif
 	if ( bm->texid != -1 ) {
 		DeleteTex( bm->texid );
 		//gb_delimage( bm->texid );
@@ -3193,7 +2482,7 @@ void hgio_delscreen( BMSCR *bm )
 int hgio_redraw( BMSCR *bm, int flag )
 {
 	if ( bm == NULL ) return -1;
-	if ( bm->type != HSPWND_TYPE_MAIN ) return 0;
+	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
 	hgio_screen( bm );
 
 	if ( flag & 1 ) {

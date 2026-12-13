@@ -336,11 +336,18 @@ static int dll_call( int cmd, int mask )
 	}
 
 	DLOG( "dll_call enter %s prmmax=%d", nm, st->prmmax );
-	if ( st->prmmax > 16 ) {
-		DLOG("dll_call too many params: %s (%d)", nm, st->prmmax);
+	try {
 		dll_read_params( st, v );
-	} else {
-		dll_read_params( st, v );
+	} catch ( HSPERROR e ) {
+		/* A parameter this port cannot marshal must not abort the game: log it,
+		   swallow the rest of the argument list and report 0 like a stub. */
+		DLOG( "dll_call marshal failed: %s code=%d", nm, (int)e );
+		while ( 1 ) {
+			int chk = code_get();
+			if ( chk <= PARAM_END ) break;
+		}
+		hspctx->stat = 0;
+		return RUNMODE_RUN;
 	}
 
 	/* Declarations like  #func sortnote2 "_sortnote@16" pexinfo,nullptr,...  carry

@@ -294,3 +294,4 @@ extern "C" void hsp3dish_objnotice_buffer( const char *str )
 {
 	(void)str;
 }
+
