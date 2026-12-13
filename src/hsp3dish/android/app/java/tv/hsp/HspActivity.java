@@ -60,6 +60,32 @@ public class HspActivity extends NativeActivity {
         super.onCreate(savedInstanceState);
         Log.i(TAG, "onCreate filesDir=" + getFilesDir().getAbsolutePath());
         copyAsset("block3.ax");
+        dumpFiles();
+    }
+
+    // Copies the app-private data (elona.ax, config.txt, saves) to the app's
+    // external directory so adb can pull it. The game data is otherwise
+    // unreachable from the shell on a non-rooted device, and the source that
+    // produced the working build is gone: these files are the only ground truth
+    // for the .ax layout and the key bindings.
+    private void dumpFiles() {
+        File ext = getExternalFilesDir(null);
+        if (ext == null) return;
+        File[] files = getFilesDir().listFiles();
+        if (files == null) return;
+        byte[] buf = new byte[65536];
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            File out = new File(ext, f.getName());
+            try (InputStream in = new java.io.FileInputStream(f);
+                 OutputStream os = new FileOutputStream(out)) {
+                int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                Log.i(TAG, "dumped " + f.getName() + " -> " + out.getAbsolutePath());
+            } catch (Exception e) {
+                Log.w(TAG, "dump failed: " + f.getName(), e);
+            }
+        }
     }
 
     private void copyAsset(String name) {

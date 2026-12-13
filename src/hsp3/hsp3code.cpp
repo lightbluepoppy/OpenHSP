@@ -488,7 +488,7 @@ static void inline code_calcop( int op )
 
 	if ( mpval->mode == HSPVAR_MODE_NONE ) {					// 型に合わせたテンポラリ変数を初期化
 		if ( varproc->flag == 0 ) {
-			throw HSPERR_TYPE_INITALIZATION_FAILED;
+			{ __android_log_print(6,"hsp3dish","TYPEINIT@%d v=%d",__LINE__,tflag); throw HSPERR_TYPE_INITALIZATION_FAILED; }
 		}
 		HspVarCoreClearTemp( mpval, tflag );					// 最小サイズのメモリを確保
 	}
@@ -750,7 +750,7 @@ int code_get( void )
 			mpval = HspVarCoreGetPVal( type );
 			if ( mpval->mode == HSPVAR_MODE_NONE ) {					// 型に合わせたテンポラリ変数を初期化
 				if ( varproc->flag == 0 ) {
-					throw HSPERR_TYPE_INITALIZATION_FAILED;
+					{ __android_log_print(6,"hsp3dish","TYPEINIT@%d v=%d",__LINE__,type); throw HSPERR_TYPE_INITALIZATION_FAILED; }
 				}
 				HspVarCoreClearTemp( mpval, type );						// 最小サイズのメモリを確保
 			}
@@ -870,7 +870,7 @@ int code_get( void )
 
 		if ( mpval->mode == HSPVAR_MODE_NONE ) {					// 型に合わせたテンポラリ変数を初期化
 			if ( varproc->flag == 0 ) {
-				throw HSPERR_TYPE_INITALIZATION_FAILED;
+				{ __android_log_print(6,"hsp3dish","TYPEINIT@%d v=%d",__LINE__,tflag); throw HSPERR_TYPE_INITALIZATION_FAILED; }
 			}
 			HspVarCoreClearTemp( mpval, tflag );									// 最小サイズのメモリを確保
 		}

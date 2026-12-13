@@ -164,15 +164,28 @@ static int cmdfunc_dllcmd( int cmd )
 		   parameters the ax declared so the code stream stays aligned, then
 		   report it once with the function name. Without the skip the very
 		   next command reads garbage and the whole script dies. */
+		/* A DLL function this port does not implement yet. Consume exactly the
+		   parameters the ax declared, using each declared type, so the code
+		   stream stays aligned; then return 0 like a stub. Reading them with a
+		   single generic call shifted the stream and killed the script. */
 		STRUCTDAT *st = &hspctx->mem_finfo[cmd];
 		const char *nm = ( st->nameidx > 0 ) ?
 			(const char *)( hspctx->mem_mds + st->nameidx ) : "?";
-		int i, r;
+		int i;
 		for ( i = 0; i < st->prmmax; i++ ) {
-			r = exinfo->HspFunc_prm_get();
-			if ( r == PARAM_END || r == PARAM_ENDSPLIT ) break;
+			STRUCTPRM *pm = &hspctx->mem_minfo[ st->prmindex + i ];
+			PVal *pval; int sz;
+			switch ( pm->mptype ) {
+			case MPTYPE_INUM:
+			case MPTYPE_LABEL: code_getdi( 0 ); break;
+			case MPTYPE_DNUM:
+			case MPTYPE_FLOAT: code_getd(); break;
+			case MPTYPE_STRING: code_gets(); break;
+			default: code_getvptr( &pval, &sz ); break;
+			}
 		}
 		__android_log_print( 6, "hsp3dish", "zcall %s prmmax=%d (stub->0)", nm, st->prmmax );
+		hspctx->stat = 0;
 		return RUNMODE_RUN;
 	}
 	}
