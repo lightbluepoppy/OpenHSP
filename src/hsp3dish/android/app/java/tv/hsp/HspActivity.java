@@ -41,7 +41,15 @@ public class HspActivity extends NativeActivity {
 
     // Renders text to an ARGB_8888 bitmap consumed by fontsystem.cpp (fontdata_color == 4).
     public Bitmap getFontBitmap(byte[] text, int fontSize, boolean bold) {
-        String s = new String(text);
+        // HSP strings are Shift-JIS (the game data and the .ax are), so
+        // new String(text) decoded them as UTF-8 and every glyph came out as
+        // mojibake.
+        String s;
+        try {
+            s = new String(text, "SJIS");
+        } catch (java.io.UnsupportedEncodingException e) {
+            s = new String(text);
+        }
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setTextSize(fontSize);
         paint.setColor(0xFFFFFFFF);
