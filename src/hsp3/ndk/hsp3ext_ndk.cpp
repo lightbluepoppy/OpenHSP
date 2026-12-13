@@ -9,6 +9,9 @@
 
 #include "../hsp3config.h"
 #include "hsp3ext_ndk.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 #include "../../hsp3dish//hgio.h"
 #include "../../hsp3dish//sysreq.h"
@@ -26,6 +29,7 @@ extern int hgio_getDisplayHeight( void );
 //	Native re-implementation of the elona.dll graphics helpers (see
 //	src/hsp3dish/android/elona_dll_ndk.cpp).
 extern int elona_dll_call( HSPCTX *ctx, HSPEXINFO *exinfo, int cmd );
+extern int z_dll_call( HSPCTX *ctx, HSPEXINFO *exinfo, int cmd );
 
 
 /*------------------------------------------------------------*/
@@ -151,14 +155,26 @@ static int cmdfunc_dllcmd( int cmd )
 	//		graphics helpers (grotate, gfini, gfinc, gfdec, gfcopy).
 	//		See elona_dll_ndk.cpp.  Returns 1 when the call was handled.
 	//
+	if ( z_dll_call( hspctx, exinfo, cmd ) ) return RUNMODE_RUN;
 	if ( elona_dll_call( hspctx, exinfo, cmd ) ) return RUNMODE_RUN;
 
 	switch( cmd ) {							// サブコマンドごとの分岐
-	case 0x00:								// newcom
-		throw (HSPERR_UNSUPPORTED_FUNCTION);
-
-	default:
-		throw ( HSPERR_SYNTAX );
+	default: {
+		/* A DLL function this port does not implement yet: consume the
+		   parameters the ax declared so the code stream stays aligned, then
+		   report it once with the function name. Without the skip the very
+		   next command reads garbage and the whole script dies. */
+		STRUCTDAT *st = &hspctx->mem_finfo[cmd];
+		const char *nm = ( st->nameidx > 0 ) ?
+			(const char *)( hspctx->mem_mds + st->nameidx ) : "?";
+		int i, r;
+		for ( i = 0; i < st->prmmax; i++ ) {
+			r = exinfo->HspFunc_prm_get();
+			if ( r == PARAM_END || r == PARAM_ENDSPLIT ) break;
+		}
+		__android_log_print( 6, "hsp3dish", "zcall %s prmmax=%d (stub->0)", nm, st->prmmax );
+		return RUNMODE_RUN;
+	}
 	}
 
 	return RUNMODE_RUN;

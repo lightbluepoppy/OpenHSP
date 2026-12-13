@@ -791,7 +791,7 @@ static int cmdfunc_intcmd( int cmd )
 
 		if ( tval == TYPE_PROGCMD ) {	// ジャンプ方法指定
 			opt = *val;
-			if ( opt >= 2 ) throw HSPERR_SYNTAX;
+			if ( opt >= 2 ) { __android_log_print(6,"hsp3dish","SYNTAX@%d",__LINE__); throw HSPERR_SYNTAX; }
 			code_next();
 		}
 

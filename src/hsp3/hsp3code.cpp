@@ -1785,7 +1785,12 @@ static int cmdfunc_custom( int cmd )
 	code_next();
 
 	st = &hspctx->mem_finfo[cmd];
-	if ( st->index != STRUCTDAT_INDEX_FUNC ) { ALOGE("HSPERR_SYNTAX throw @%d", __LINE__); throw HSPERR_SYNTAX; }
+	if ( st->index != STRUCTDAT_INDEX_FUNC ) {
+		int ni = st->nameidx;
+		const char *nm = ( ni > 0 ) ? (const char *)(hspctx->mem_mds + ni) : "?";
+		ALOGE( "cmdfunc_custom: cmd=%d index=%d name=%s", cmd, st->index, nm );
+		{ __android_log_print(6,"hsp3dish","SYNTAX@%d",__LINE__); throw HSPERR_SYNTAX; }
+	}
 
 	return code_callfunc( cmd );
 }
@@ -1802,7 +1807,7 @@ static void *reffunc_custom( int *type_res, int arg )
 	//		返値のタイプを設定する
 	//
 	st = &hspctx->mem_finfo[arg];
-	if ( st->index != STRUCTDAT_INDEX_CFUNC ) throw HSPERR_SYNTAX;
+	if ( st->index != STRUCTDAT_INDEX_CFUNC ) { __android_log_print(6,"hsp3dish","SYNTAX@%d",__LINE__); throw HSPERR_SYNTAX; }
 	old_funcres = funcres;
 	funcres = TYPE_ERROR;
 
@@ -1863,7 +1868,7 @@ static int cmdfunc_var( int cmd )
 	exflg = 0;								// code_nextを使わない時に必要
 	aptr = code_getva( &pval );				// 変数を取得
 
-	if ( type != TYPE_MARK ) { mcs = mcsbak; throw HSPERR_SYNTAX; }
+	if ( type != TYPE_MARK ) { mcs = mcsbak; { __android_log_print(6,"hsp3dish","SYNTAX@%d",__LINE__); throw HSPERR_SYNTAX; } }
 	exp = val;
 	code_next();							// 次のコードへ
 
@@ -1887,7 +1892,7 @@ static int cmdfunc_var( int cmd )
 			proc->SubI( dst, ptr );
 			break;
 		default:
-			throw HSPERR_SYNTAX;
+			{ __android_log_print(6,"hsp3dish","SYNTAX@%d",__LINE__); throw HSPERR_SYNTAX; }
 		}
 #ifdef HSPDEBUG
 		if (logvar) code_logmesv(pval, aptr);
@@ -1896,7 +1901,13 @@ static int cmdfunc_var( int cmd )
 	}
 
 	chk = code_get();									// パラメーター値を取得
-	if ( chk != PARAM_OK ) { throw HSPERR_SYNTAX; }
+	if ( chk != PARAM_OK ) {
+		int off = (int)( hspctx->mcs - hspctx->mem_mcs );
+		ALOGE( "ASSIGN fail chk=%d off=%d w=%d,%d,%d,%d,%d,%d", chk, off,
+			hspctx->mcs[0], hspctx->mcs[1], hspctx->mcs[2],
+			hspctx->mcs[3], hspctx->mcs[4], hspctx->mcs[5] );
+		{ __android_log_print(6,"hsp3dish","TRAP@%d",__LINE__); throw HSPERR_SYNTAX; }
+	}
 
 	proc = HspVarCoreGetProc( pval->flag );
 	dst = HspVarCorePtrAPTR( pval, aptr );
@@ -1942,7 +1953,7 @@ static int cmdfunc_var( int cmd )
 		while(1) {
 			if ( exflg ) break;
 			chk = code_get();							// パラメーター値を取得
-			if ( chk != PARAM_OK ) { throw HSPERR_SYNTAX; }
+			if ( chk != PARAM_OK ) { ALOGE( "A_ELEM chk=%d off=%d w=%d,%d,%d", chk, (int)(hspctx->mcs-hspctx->mem_mcs), hspctx->mcs[0], hspctx->mcs[1], hspctx->mcs[2] ); throw HSPERR_SYNTAX; }
 			if ( pval->flag != mpval->flag ) {
 					throw HSPERR_INVALID_ARRAYSTORE;	// 型変更はできない
 			}
@@ -2370,8 +2381,8 @@ static int cmdfunc_prog( int cmd )
 		unsigned short *label;
 		unsigned short *otbak;
 		p1=code_getdi( 0 );
-		if ( type != TYPE_PROGCMD ) throw HSPERR_SYNTAX;
-		if ( val >= 0x02 ) throw HSPERR_SYNTAX;	// goto/gosub以外はエラー
+		if ( type != TYPE_PROGCMD ) { __android_log_print(6,"hsp3dish","SYNTAX@%d",__LINE__); throw HSPERR_SYNTAX; }
+		if ( val >= 0x02 ) { __android_log_print(6,"hsp3dish","SYNTAX@%d",__LINE__); throw HSPERR_SYNTAX; }	// goto/gosub以外はエラー
 		p2 = 0; p3 = val; otbak = NULL;
 		code_next();
 		while( (exflg&EXFLG_1)==0 ) {

@@ -193,10 +193,15 @@ typedef struct LIBDAT {
 } LIBDAT;
 
 #ifdef PTR64BIT
-//	HSP3.6+ official .ax stores the full LIBDAT layout (24 bytes) in the
-//	LibInfo segment, not the 16-byte HED_LIBDAT. Match it so official
-//	.ax files (e.g. Elona 2.33R) parse correctly.
-typedef LIBDAT HED_LIBDAT;
+typedef struct HED_LIBDAT {
+
+	int		flag;				// initalize flag
+	int		nameidx;			// function name index (DS)
+									// Interface IID ( Com Object )
+	int		p_hlib;				// Lib handle
+	int		clsid;				// CLSID (DS) ( Com Object )
+
+} HED_LIBDAT;
 #else
 typedef LIBDAT HED_LIBDAT;
 #endif
@@ -291,7 +296,6 @@ typedef struct HED_STRUCTDAT {
 	int		size;				// struct size (stack)
 	int		otindex;			// OT index(Module) / cleanup flag(Dll)
 	int		funcflag;			// function flags(Module)
-	int		reserved;			// HSP3.6+ official .ax: 32-byte entry
 } HED_STRUCTDAT;
 
 #else

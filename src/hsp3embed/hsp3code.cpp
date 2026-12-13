@@ -1604,7 +1604,7 @@ static int cmdfunc_custom( int cmd )
 	code_next();
 
 	st = &hspctx->mem_finfo[cmd];
-	if ( st->index != STRUCTDAT_INDEX_FUNC ) throw HSPERR_SYNTAX;
+	if ( st->index != STRUCTDAT_INDEX_FUNC ) { __android_log_print( 6, "hsp3dish", "E_CUSTOM cmd=%d index=%d", cmd, st->index ); throw HSPERR_SYNTAX; }
 
 	return code_callfunc( cmd, prmstacks );
 }
@@ -1705,13 +1705,18 @@ static int cmdfunc_var( int cmd )
 		return RUNMODE_RUN;
 	}
 
-	chk = code_get();									// パラメーター値を取得
-	if ( chk != PARAM_OK ) { throw HSPERR_SYNTAX; }
+	chk = code_get();								// パラメーター値を取得
+	if ( chk != PARAM_OK ) {
+		__android_log_print( 6, "hsp3dish", "E_ASSIGN chk=%d off=%d w=%d,%d,%d,%d", chk,
+			(int)( hspctx->mcs - hspctx->mem_mcs ),
+			hspctx->mcs[0], hspctx->mcs[1], hspctx->mcs[2], hspctx->mcs[3] );
+		throw HSPERR_SYNTAX;
+	}
 
 	proc = HspVarCoreGetProc( pval->flag );
 	dst = HspVarCorePtrAPTR( pval, aptr );
 	ptr = mpval->pt;
-	if ( exp == CALCCODE_EQ ) {							// '='による代入
+	if ( exp == CALCCODE_EQ ) {						// '='による代入
 		if ( pval->flag != mpval->flag ) {
 
 			if ( pval->support & HSPVAR_SUPPORT_NOCONVERT ) {	// 型変換なしの場合

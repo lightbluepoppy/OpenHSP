@@ -422,7 +422,7 @@ static int cmdfunc_extcmd( int cmd )
 		i = 0;
 		if ( *type == TYPE_PROGCMD ) {
 			i = *val;
-			if ( i >= 2 ) throw HSPERR_SYNTAX;
+			if ( i >= 2 ) { __android_log_print(6,"hsp3dish","SYNTAX@%d",__LINE__); throw HSPERR_SYNTAX; }
 			code_next();
 		}
 #else
