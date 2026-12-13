@@ -6,7 +6,11 @@
 //
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include "android/log.h"
 #include "../../hsp3/hsp3config.h"
 #include "../../hsp3/dpmread.h"
 #include "../../hsp3/strbuf.h"
@@ -19,6 +23,17 @@
 #include "mmman.h"
 
 #define sndbank(a) (char *)(mem_snd[a].mempt)
+
+extern char *hgio_getstorage( char *fname );
+
+// Elona builds paths with '\\', Android needs '/'.
+static void mm_fixsep( const char *src, char *dst, int n )
+{
+	int i;
+	for (i=0; src[i] && i<n-1; i++) dst[i] = (src[i]=='\\') ? '/' : src[i];
+	dst[i]=0;
+}
+
 
 //---------------------------------------------------------------------------
 
@@ -167,6 +182,7 @@ void MMMan::DeleteBank( int bank )
 SLuint32 MMMan::GetState( MMM *mmm )
 {
 	SLuint32 state;
+	if ( mmm->playerPlay == NULL ) return SL_PLAYSTATE_STOPPED;
 	(*mmm->playerPlay)->GetPlayState(mmm->playerPlay, &state);
 	return state;
 }
@@ -174,6 +190,7 @@ SLuint32 MMMan::GetState( MMM *mmm )
 
 void MMMan::SetState( MMM *mmm, SLuint32 state )
 {
+	if ( mmm->playerPlay == NULL ) return;
 	(*mmm->playerPlay)->SetPlayState(mmm->playerPlay, state);
 
 	SLresult result;
@@ -248,6 +265,11 @@ MMM *MMMan::SetBank( int num, int flag, int opt, void *mempt, char *fname )
 	m->vol = 0;
 	m->pan = 0;
 	m->fd = -1;
+	m->playerObject = NULL;
+	m->playerPlay = NULL;
+	m->playerSeek = NULL;
+	m->playerVolume = NULL;
+	m->prefetchItf = NULL;
 	return m;
 }
 
@@ -389,17 +411,44 @@ int MMMan::BankLoad( MMM *mmm, char *fname )
 	en = javafunc_engine();
 	//Alertf( "[MMMan] Start Loading %s [%x]",fname, en );
 
-	AAssetManager* mgr = en->app->activity->assetManager;
-	if (mgr == NULL) return -1;
+	//	Normalise the path (Elona uses '\\') and try the extracted file first.
+	char name_buf[2048];
+	char path_buf[2048];
+	mm_fixsep( fname, name_buf, sizeof(name_buf) );
+	if ( name_buf[0] == '/' ) {
+		strncpy( path_buf, name_buf, sizeof(path_buf)-1 ); path_buf[sizeof(path_buf)-1]=0;
+	} else {
+		strncpy( path_buf, hgio_getstorage( name_buf ), sizeof(path_buf)-1 ); path_buf[sizeof(path_buf)-1]=0;
+	}
 
-	AAsset* asset = AAssetManager_open(mgr, fname, AASSET_MODE_UNKNOWN);
-	if (asset == NULL) return -2;
+	off_t start = 0, length = 0;
+	int fd = open( path_buf, O_RDONLY );
+	if ( fd >= 0 ) {
+		struct stat st;
+		if ( fstat( fd, &st ) == 0 ) {
+			length = st.st_size;
+		} else {
+			close( fd );
+			fd = -1;
+		}
+	}
 
-	// open asset as file descriptor
-	off_t start, length;
-	int fd = AAsset_openFileDescriptor(asset, &start, &length);
-	AAsset_close(asset);
-	if (fd < 0) return -3;
+	if ( fd >= 0 ) {
+		__android_log_print( ANDROID_LOG_INFO, "hsp3dish", "mmload file: [%s]", path_buf );
+	} else {
+		//	Fall back to the APK assets.
+		AAssetManager* mgr = en->app->activity->assetManager;
+		if (mgr == NULL) return -1;
+
+		AAsset* asset = AAssetManager_open(mgr, name_buf, AASSET_MODE_UNKNOWN);
+		if (asset == NULL) return -2;
+
+		// open asset as file descriptor
+		fd = AAsset_openFileDescriptor(asset, &start, &length);
+		AAsset_close(asset);
+		if (fd < 0) return -3;
+		__android_log_print( ANDROID_LOG_INFO, "hsp3dish", "mmload asset: [%s]", name_buf );
+	}
 
 	FileDescriptor fdWrapper(fd);
 

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+      package="tv.hsp"
+      android:versionCode="1"
+      android:versionName="1.0">
+
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <uses-feature android:glEsVersion="0x00010000" android:required="true" />
+
+    <application android:label="tv.hsp"
+                 android:hasCode="true"
+                 android:hardwareAccelerated="true">
+        <activity android:name=".HspActivity"
+                  android:exported="true"
+                  android:screenOrientation="landscape"
+                  android:configChanges="orientation|keyboardHidden|screenSize|keyboard"
+                  android:launchMode="singleTask">
+            <meta-data android:name="android.app.lib_name" android:value="hsp3dish" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

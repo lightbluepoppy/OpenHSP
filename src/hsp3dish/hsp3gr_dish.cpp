@@ -578,6 +578,15 @@ static int cmdfunc_extcmd( int cmd )
 	case 0x13:								// cls
 		p1 = code_getdi( 0 );
 		bmscr->Cls( p1 );
+#ifdef HSPNDK
+		{
+			static const int cls_rgb[5] = { 0xffffff, 0xc0c0c0, 0x808080, 0x404040, 0x000000 };
+			int rgb = cls_rgb[(p1 >= 0 && p1 <= 4) ? p1 : 0];
+			bmscr->Setcolor( rgb );
+			bmscr->Boxfill( 0, 0, bmscr->sx - 1, bmscr->sy - 1 );
+			bmscr->Setcolor( 0 );
+		}
+#endif
 		break;
 	case 0x14:								// font
 	{
@@ -782,6 +791,8 @@ static int cmdfunc_extcmd( int cmd )
 #ifdef HSPNDK
 		if ( p1 == 1 ) {
 			p2 = ( hgio_stick(0)&256 )>>8;
+		} else {
+			if ( hgio_getkey( p1 ) ) p2 = 1;
 		}
 #endif
 #if defined(HSPLINUX) || defined(HSPEMSCRIPTEN)
@@ -899,6 +910,27 @@ static int cmdfunc_extcmd( int cmd )
 		break;
 	}
 #endif
+
+	case 0x28:								// mesbox
+	{
+		PVal *pval;
+		APTR aptr;
+		char *ptr;
+		int i;
+		int size;
+		aptr = code_getva( &pval );
+		if ( pval->flag != HSPVAR_FLAG_STR ) throw HSPERR_TYPE_MISMATCH;
+		ptr = (char *)HspVarCoreGetBlockSize( pval, HspVarCorePtrAPTR( pval, aptr ), &size );
+		p1 = code_getdi( bmscr->ox );
+		p2 = code_getdi( bmscr->oy );
+		p3 = code_getdi( 1 );
+		p4 = code_getdi( -1 );
+		i = HSPOBJ_INPUT_MULTILINE;
+		if ((p3&1)==0) i |= HSPOBJ_INPUT_READONLY;
+		if ( p4 < 0 ) p4 = size-1;
+		ctx->stat = bmscr->AddHSPObjectInput( pval, aptr, p1, p2, ptr, p4, (pval->flag)|i );
+		break;
+	}
 
 	case 0x29:								// buffer
 	case 0x2a:								// screen

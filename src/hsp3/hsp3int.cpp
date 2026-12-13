@@ -526,6 +526,34 @@ static char *note_update( void )
 	return p;
 }
 
+//	Expose note operations for the NDK DLL dispatcher (xnotesel/xnoteadd).
+void hsp3_note_select( PVal *pval, APTR aptr )
+{
+	ctx->notep_aptr = ctx->note_aptr;
+	ctx->notep_pval = ctx->note_pval;
+	ctx->note_aptr = aptr;
+	ctx->note_pval = pval;
+	if ( pval->flag != HSPVAR_FLAG_STR ) {
+		code_setva( pval, aptr, TYPE_STRING, "" );
+	}
+}
+
+void hsp3_note_add( char *str, int line, int ovr )
+{
+	char *np;
+	char *tmp;
+	int size;
+	if ( ctx->note_pval == NULL ) return;
+	np = note_update();
+	size = (int)strlen( str ) + 8;
+	HspVarCoreAllocBlock( ctx->note_pval, (PDAT *)np, (int)strlen(np) + size );
+	tmp = code_stmp( size );
+	strcpy( tmp, str );
+	np = note_update();
+	note.PutLine( tmp, line, ovr );
+}
+
+
 // デストラクタで自動的に sbFree を呼ぶ
 class CAutoSbFree {
 public:

@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "hgio.h"
+#include "emscripten/hgtex.h"
 #include "supio.h"
 #include "sysreq.h"
 #include "hspwnd.h"
@@ -234,6 +235,15 @@ int HspWnd::Picload( int id, char *fname, int mode )
 	case HSPWND_TYPE_MAIN:
 		break;
 	case HSPWND_TYPE_BUFFER:
+		/* mode 1 = overwrite: draw into the existing buffer at the current
+		   position, keeping its size (HSP3 semantics).  Recreating the
+		   buffer here destroyed sheets the game later gcopy's from. */
+		if ( mode == 1 && bm->texid >= 0 ) {
+			if ( OverlayTex( bm->texid, fname, bm->cx, bm->cy, bm->sx, bm->sy ) == 0 ) {
+				strncpy( bm->resname, fname, RESNAME_MAX - 1 );
+				break;
+			}
+		}
 		MakeBmscrFromResource( id, fname );
 		break;
 	default:
@@ -890,17 +900,18 @@ int Bmscr::Copy( Bmscr *src, int xx, int yy, int s_psx, int s_psy )
 	texpy = yy + s_psy;
 
 	if (vp_flag == BMSCR_VPFLAG_NOUSE) {
-		if (texpx < 0) return -1;
+		if (texpx < 0) return 0;
 		if (texpx >= src->sx) {
-			if (xx >= src->sx) return -1;
+			if (xx >= src->sx) return 0;
 			psx = src->sx - xx;
 		}
-		if (texpy < 0) return -1;
+		if (texpy < 0) return 0;
 		if (texpy >= src->sy) {
-			if (yy >= src->sy) return -1;
+			if (yy >= src->sy) return 0;
 			psy = src->sy - yy;
 		}
 	}
+	if (psx <= 0 || psy <= 0) return 0;
 	hgio_copy( (BMSCR *)this, xx, yy, psx, psy, (BMSCR *)src, (float)psx, (float)psy );
 	return 0;
 }
@@ -917,17 +928,18 @@ int Bmscr::Zoom( int dx, int dy, Bmscr *src, int xx, int yy, int s_psx, int s_ps
 	texpx = xx + s_psx;
 	texpy = yy + s_psy;
 	if (vp_flag == BMSCR_VPFLAG_NOUSE) {
-		if (texpx < 0) return -1;
+		if (texpx < 0) return 0;
 		if (texpx >= src->sx) {
-			if (xx >= src->sx) return -1;
+			if (xx >= src->sx) return 0;
 			psx = src->sx - xx;
 		}
-		if (texpy < 0) return -1;
+		if (texpy < 0) return 0;
 		if (texpy >= src->sy) {
-			if (yy >= src->sy) return -1;
+			if (yy >= src->sy) return 0;
 			psy = src->sy - yy;
 		}
 	}
+	if (psx <= 0 || psy <= 0) return 0;
 	hgio_copy( (BMSCR *)this, xx, yy, psx, psy, (BMSCR *)src, (float)dx, (float)dy );
 	return 0;
 }

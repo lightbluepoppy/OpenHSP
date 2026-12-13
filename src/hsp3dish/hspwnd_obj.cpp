@@ -579,7 +579,13 @@ static void Object_InputBox(HSPOBJINFO *info, int wparam)
 		update = true;
 		break;
 	case HSPOBJ_NOTICE_KEY_TAB:
+		break;
 	case HSPOBJ_NOTICE_KEY_CR:
+		// 複数行ボックス(メッセージボックス)では改行を挿入する
+		if (edit->multiline) {
+			edit->tpos.addStringFromCaret((char *)"\n");
+			update = true;
+		}
 		break;
 	case HSPOBJ_NOTICE_KEY_BUFFER:
 		edit->tpos.addStringFromCaret((char *)bm->keybuf);
@@ -1000,6 +1006,7 @@ int Bmscr::AddHSPObjectInput(PVal *pval, APTR aptr, int sizex, int sizey, char *
 	btn->sel_start = 0;
 	btn->sel_end = 0;
 	btn->tpos.setSelection( &btn->sel_start );
+	btn->multiline = ((mode & HSPOBJ_INPUT_MULTILINE) != 0);
 
 	obj->func_draw = Object_InputBoxDraw;
 	obj->func_notice = Object_InputBox;

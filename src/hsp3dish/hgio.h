@@ -37,6 +37,11 @@ void hgio_setback( BMSCR *bm );
 int hgio_dialog( int mode, char *str1, char *str2 );
 int hgio_title( char *str1 );
 int hgio_stick( int actsw );
+#ifdef HSPNDK
+void hgio_setkey( int vk, int down );
+void hgio_clear_keylatch( void );
+bool hgio_getkey( int kcode );
+#endif
 
 int hgio_font( char *fontname, int size, int style );
 int hgio_mes(BMSCR *bm, char *str1);
@@ -58,6 +63,8 @@ void hgio_setcenter( float x, float y );
 void hgio_clsmode( int mode, int color, int tex );
 int hgio_getWidth( void );
 int hgio_getHeight( void );
+int hgio_getDisplayWidth( void );
+int hgio_getDisplayHeight( void );
 void hgio_setfilter( int type, int opt );
 
 void hgio_square( BMSCR *bm, int *posx, int *posy, int *color );

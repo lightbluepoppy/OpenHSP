@@ -15,6 +15,18 @@
 #include "../../hsp3embed/hsp3embed.h"
 #include "../../javafunc.h"
 
+#ifndef HSP_MAX_PATH
+#define HSP_MAX_PATH 256
+#endif
+
+extern void dpm_getinf( char *inf );
+extern int hgio_getDisplayWidth( void );
+extern int hgio_getDisplayHeight( void );
+
+//	Native re-implementation of the elona.dll graphics helpers (see
+//	src/hsp3dish/android/elona_dll_ndk.cpp).
+extern int elona_dll_call( HSPCTX *ctx, HSPEXINFO *exinfo, int cmd );
+
 
 /*------------------------------------------------------------*/
 /*
@@ -123,6 +135,12 @@ static int cmdfunc_dllcmd( int cmd )
 	//
 	code_next();							// 次のコードを取得(最初に必ず必要です)
 
+	//		Native re-implementation of the elona.dll / hspext_ext.dll
+	//		graphics helpers (grotate, gfini, gfinc, gfdec, gfcopy).
+	//		See elona_dll_ndk.cpp.  Returns 1 when the call was handled.
+	//
+	if ( elona_dll_call( hspctx, exinfo, cmd ) ) return RUNMODE_RUN;
+
 	switch( cmd ) {							// サブコマンドごとの分岐
 	case 0x00:								// newcom
 		throw (HSPERR_UNSUPPORTED_FUNCTION);
@@ -170,9 +188,31 @@ void hsp3typeinit_dllctrl( HSP3TYPEINFO *info )
 */
 /*------------------------------------------------------------*/
 
+extern char *hgio_getstorage( char *fname );
+
 char* hsp3ext_getdir(int id)
 {
-	return "";
+	//	dirinfo service. On Android the game's "executable directory" is the
+	//	app storage dir (getFilesDir), where the assets are extracted.
+	//
+	if ( hspctx == NULL ) return "";
+	char *p = hspctx->stmp;
+	*p = 0;
+	switch( id ) {
+	case 0:		// current directory
+	case 1:		// executable directory
+		{
+			char *sp = hgio_getstorage( "" );
+			int n;
+			strncpy( p, sp, HSP_MAX_PATH-1 ); p[HSP_MAX_PATH-1]=0;
+			n = (int)strlen(p);
+			if ( n>0 && p[n-1]=='/' ) p[n-1]=0;
+		}
+		break;
+	default:
+		break;
+	}
+	return p;
 }
 
 

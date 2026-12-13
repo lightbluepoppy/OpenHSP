@@ -1,0 +1,3 @@
+/Users/orcinus/Code/OpenHSP-burn/src/hsp3dish/android/build/CMakeFiles/hsp3dish.dir
+/Users/orcinus/Code/OpenHSP-burn/src/hsp3dish/android/build/CMakeFiles/edit_cache.dir
+/Users/orcinus/Code/OpenHSP-burn/src/hsp3dish/android/build/CMakeFiles/rebuild_cache.dir

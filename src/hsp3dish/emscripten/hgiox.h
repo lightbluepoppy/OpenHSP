@@ -18,6 +18,9 @@ struct BMSCR;
 
 bool hgio_getkey( int kcode );
 
+// Android touch overlay -> HSP key state
+void hgio_setkey( int kcode, int down );
+
 //	for internal use
 
 void hgio_clear( void );

@@ -23,6 +23,13 @@ using namespace std;
 #include "hsp3int.h"
 #include "hsp3utfcnv.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, "hsp3dish", __VA_ARGS__)
+#else
+#define ALOGE(...) do{}while(0)
+#endif
+
 /*------------------------------------------------------------*/
 /*
 		system data
@@ -746,6 +753,7 @@ int code_get( void )
 			varproc->Set( mpval, (PDAT *)(mpval->pt), code_strp(val) );		// テンポラリ変数に初期値を設定
 			break;
 		default:
+			ALOGE("code_getparam UNKNOWN type=%d val=%d cmd=%d", type, val, hspctx->mcs?*hspctx->mcs:-1);
 			throw HSPERR_UNKNOWN_CODE;
 		}
 		code_next();
@@ -1353,6 +1361,7 @@ static int cmdfunc_gosub( unsigned short *subr )
 #ifdef HSPDEBUG
 		if ( dbgmode ) code_dbgtrace();					// トレースモード時の処理
 #endif
+		g_cmd_type_dbg = type; g_cmd_val_dbg = val;
 		if ( GetTypeInfoPtr( type )->cmdfunc( val ) ) {	// タイプごとの関数振り分け
 			if ( hspctx->runmode == RUNMODE_RETURN ) {
 				cmdfunc_return();
@@ -1407,6 +1416,7 @@ static int code_callfunc( int cmd )
 #ifdef HSPDEBUG
 		if ( dbgmode ) code_dbgtrace();					// トレースモード時の処理
 #endif
+		g_cmd_type_dbg = type; g_cmd_val_dbg = val;
 		if ( GetTypeInfoPtr( type )->cmdfunc( val ) ) {	// タイプごとの関数振り分け
 			if ( hspctx->runmode == RUNMODE_END ) {
 				throw HSPERR_NONE;
@@ -1770,7 +1780,7 @@ static int cmdfunc_custom( int cmd )
 	code_next();
 
 	st = &hspctx->mem_finfo[cmd];
-	if ( st->index != STRUCTDAT_INDEX_FUNC ) throw HSPERR_SYNTAX;
+	if ( st->index != STRUCTDAT_INDEX_FUNC ) { ALOGE("HSPERR_SYNTAX throw @%d", __LINE__); throw HSPERR_SYNTAX; }
 
 	return code_callfunc( cmd );
 }
@@ -3170,7 +3180,8 @@ rerun:
 #ifdef HSPERR_HANDLE
 	}
 
-	catch( HSPERROR code ) {						// HSPエラー例外処理
+		catch( HSPERROR code ) {						// HSPエラー例外処理
+		ALOGE("code_execcmd catch HSPERROR code=%d line=%d type=%d val=%d cmd=%d", (int)code, code_getdebug_line(), type, val, hspctx->mcs?*hspctx->mcs:-1);
 		if ( code == HSPERR_NONE ) {
 			i = RUNMODE_END;
 		} else if ( code == HSPERR_INTJUMP ) {
@@ -3189,7 +3200,8 @@ rerun:
 #endif
 
 #ifdef SYSERR_HANDLE
-	catch( ... ) {									// その他の例外発生時
+		catch( ... ) {								// その他の例外発生時
+		ALOGE("code_execcmd SYSERR catch(...) -> UNKNOWN_CODE");
 		hspctx->err = HSPERR_UNKNOWN_CODE;
 		return RUNMODE_ERROR;
 	}
@@ -3262,7 +3274,8 @@ rerun:
 #endif
 
 #ifdef SYSERR_HANDLE
-	catch( ... ) {									// その他の例外発生時
+		catch( ... ) {								// その他の例外発生時
+		ALOGE("code_execcmd SYSERR catch(...) -> UNKNOWN_CODE");
 		hspctx->err = HSPERR_UNKNOWN_CODE;
 		return RUNMODE_ERROR;
 	}
@@ -3627,6 +3640,7 @@ void code_execirq( IRQDAT *irq, int wparam, int lparam )
 
 int code_catcherror(HSPERROR code)
 {
+	ALOGE("code_catcherror code=%d line=%d", (int)code, code_getdebug_line());
 	//		エラーのIRQイベントを処理する
 	//
 	if (code == HSPERR_NONE) {

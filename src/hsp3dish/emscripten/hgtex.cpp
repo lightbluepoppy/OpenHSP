@@ -337,13 +337,21 @@ void ChangeTex( int id )
 	if ( curtex != id ) {
 		curtex = id;
 		glBindTexture(GL_TEXTURE_2D, id);
-#if defined(HSPNDK)
+#ifdef HSPNDK
 		glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 #endif
 #if defined(HSPLINUX) || defined(HSPEMSCRIPTEN)
 		glEnable(GL_TEXTURE_2D);
 #endif
 	}
+#ifdef HSPNDK
+	/* The texture cache is global but GL bindings are per EGL context: the
+	   offscreen pbuffer context and the window context each keep their own
+	   GL_TEXTURE_2D binding.  A cached id that was bound in the other
+	   context leaves the current one sampling texture 0 (= black opaque).
+	   Always bind on Android; the redundant binds are cheap. */
+	glBindTexture( GL_TEXTURE_2D, id );
+#endif
 }
 
 
@@ -404,7 +412,28 @@ static int Get2N( int val )
 }
 
 
-int RegistTexMem( unsigned char *ptr, int size )
+/* --- HBPORT DEBUG: dump decoded texture to /sdcard so we can compare with
+   what the GPU actually shows. Enabled for selected names only. --- */
+#include <stdio.h>
+#include <string.h>
+static const char *g_dbgtexname = "";
+static int g_dbgtexflag = 0;
+static void dbg_dump_raw( const char *tag, const unsigned char *p, int w, int h, int padw )
+{
+	char fn[256];
+	FILE *f;
+	int y;
+	snprintf( fn, sizeof(fn), "/sdcard/Android/data/tv.hsp/files/dbg_%s.raw", tag );
+	f = fopen( fn, "wb" );
+	if ( f == NULL ) return;
+	fprintf( f, "HBRW %d %d %d\n", w, h, padw );
+	for ( y = 0; y < h; y++ ) {
+		fwrite( p + (size_t)y * padw * 4, 1, (size_t)w * 4, f );
+	}
+	fclose( f );
+}
+
+int RegistTexMem( unsigned char *ptr, int size, const char *srcname )
 {
 	//		メモリ上の画像ファイルデータからテクスチャ読み込み
 	//		(TEXINFのidを返す)
@@ -416,6 +445,25 @@ int RegistTexMem( unsigned char *ptr, int size )
 	unsigned char *pImg2;
 
 	pImg = stbi_load_from_memory( ptr, size, &tsx, &tsy, &comp, 4 );
+
+	/* HSP copies use a colour key (gmode 2 = pure black, gmode 4 = the
+	   `color` value) to punch transparency out of 24-bit BMPs.  Windows
+	   bakes that key into the alpha channel when the texture is uploaded
+	   (see win32/hgtex.cpp TexCopySub32).  The GLES backend used to keep
+	   every BMP fully opaque, so sprite/tile backgrounds were painted as
+	   opaque black or white rectangles and the PCC body's teal key showed
+	   as a solid teal block.  Convert the two key colours Elona relies on
+	   to alpha 0 here, matching the desktop backbuffer. */
+	if ( pImg != NULL ) {
+		int n = tsx * tsy;
+		unsigned char *q = pImg;
+		int k;
+		for ( k = 0; k < n; k++, q += 4 ) {
+									if ( q[0] == 0 && q[1] == 0 && q[2] == 0 ) {
+				q[3] = 0;
+			}
+		}
+	}
 
 	id = -1;
 	if ( pImg != NULL ) {
@@ -450,6 +498,19 @@ int RegistTexMem( unsigned char *ptr, int size )
 		}
 		glGenTextures( 1, &id );
 		glBindTexture( GL_TEXTURE_2D, id );
+		if ( g_dbgtexflag ) {
+			const char *tags[4] = {"face","map","interface","item"};
+			int ti;
+			for ( ti = 0; ti < 4; ti++ ) {
+				if ( strstr( g_dbgtexname, tags[ti] ) != NULL ) {
+					char tag[64];
+					snprintf( tag, sizeof(tag), "%s_%d_%d", tags[ti], tsx, tsy );
+					dbg_dump_raw( tag, pImg, sx, sy, sx );
+					Alertf( "DBGTEX %s tsx=%d tsy=%d comp=%d tex=%dx%d", g_dbgtexname, tsx, tsy, comp, sx, sy );
+					break;
+				}
+			}
+		}
 		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, sx, sy, 0, GL_RGBA, GL_UNSIGNED_BYTE, pImg );
 		mem_bye(pImg);
 		texid = SetTex( -1, TEXMODE_NORMAL, 0, sx, sy, tsx, tsy, id );
@@ -458,6 +519,73 @@ int RegistTexMem( unsigned char *ptr, int size )
 	}
 	Alertf( "Tex:failed(%d)",size );
 	return -1;
+}
+
+
+/*
+ *	picload( mode 1 ) for buffers.
+ *
+ *	HSP3 semantics: mode 1 draws the image at the current position of an
+ *	*existing* buffer and never resizes it (mode 0/2 resize).  The dish
+ *	backend used to always recreate the buffer, which destroyed sheets the
+ *	game keeps in a buffer and later gcopy's tiles from (Elona's buffer 3:
+ *	the window-frame sheet got replaced by a small deco image, so every
+ *	window tile sampled black).
+ *
+ *	Returns 0 when the image was blitted into the existing texture.
+ */
+int OverlayTex( int texid, char *fname, int dx, int dy, int dstw, int dsth )
+{
+	char *ptr;
+	int len, w = 0, h = 0, comp = 0;
+	unsigned char *img, *tmp;
+	TEXINF *t;
+	int sx, sy, y;
+
+	len = dpm_exist( fname );
+	if ( len < 0 ) return -1;
+	ptr = mem_ini( len );
+	dpm_read( fname, ptr, len, 0 );
+	img = stbi_load_from_memory( (unsigned char *)ptr, len, &w, &h, &comp, 4 );
+	mem_bye( ptr );
+	if ( img == NULL ) return -1;
+
+	/* Same HSP colour key as RegistTexMem: punch pure black out to alpha 0
+	   so overwrite-loads stay transparent. */
+	{
+		int n = w * h;
+		unsigned char *q = img;
+		int k;
+		for ( k = 0; k < n; k++, q += 4 ) {
+						if ( q[0] == 0 && q[1] == 0 && q[2] == 0 ) {
+				q[3] = 0;
+			}
+		}
+	}
+                                                     
+	t = GetTex( texid );
+	if ( t == NULL || t->mode == TEXMODE_NONE ) {
+		stbi_image_free( img );
+		return -1;
+	}
+	if ( dx < 0 ) dx = 0;
+	if ( dy < 0 ) dy = 0;
+	sx = w; if ( dx + sx > dstw ) sx = dstw - dx;
+	sy = h; if ( dy + sy > dsth ) sy = dsth - dy;
+	if ( sx <= 0 || sy <= 0 ) {
+		stbi_image_free( img );
+		return -1;
+	}
+
+	tmp = (unsigned char *)mem_ini( sx * sy * 4 );
+	for ( y = 0; y < sy; y++ ) {
+		memcpy( tmp + (size_t)y * sx * 4, img + (size_t)y * w * 4, (size_t)sx * 4 );
+	}
+	ChangeTex( t->texid );
+	glTexSubImage2D( GL_TEXTURE_2D, 0, dx, dy, sx, sy, GL_RGBA, GL_UNSIGNED_BYTE, tmp );
+	mem_bye( tmp );
+	stbi_image_free( img );
+	return 0;
 }
 
 
@@ -473,6 +601,8 @@ int RegistTex( char *fname )
 	len = dpm_exist( fname );
 	//Alertf( "Tex:read(%s)(%d)", fname, len );
 	if ( len < 0 ) return -1;
+	g_dbgtexname = fname;
+	g_dbgtexflag = 1;
 	ptr = mem_ini( len );
 	dpm_read( fname, ptr, len, 0 );
 	id = RegistTexMem( (unsigned char *)ptr, len );
@@ -519,6 +649,8 @@ int MakeEmptyTexBuffer( int width, int height )
 	glGenTextures( 1, &id );
 	glBindTexture( GL_TEXTURE_2D, id );
 
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
 	glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, sx, sy, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
 	texid = SetTex( -1, TEXMODE_BUFFER, 0, sx, sy, width, height, id );
 	//Alertf( "TexBuf:ID%d (%d,%d) Clear",texid,sx,sy );

@@ -37,5 +37,6 @@ int j_httpRequest( char *msg1, char *msg2, int type );
 #endif /* __cplusplus */
 
 JNIEXPORT void JNICALL nativepoke( JNIEnv* env, jobject thiz, jint value, jint value2 );
+JNIEXPORT void JNICALL nativeKeyEvent( JNIEnv* env, jobject thiz, jint code, jint down );
 
 #endif

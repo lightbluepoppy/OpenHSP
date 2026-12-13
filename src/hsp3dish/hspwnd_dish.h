@@ -222,6 +222,7 @@ public:
 	texmesPos tpos;
 	int sel_start;				// selection start
 	int sel_end;				// selection end
+	bool multiline;				// 複数行(メッセージボックス)か
 };
 
 typedef struct HSPOBJINFO

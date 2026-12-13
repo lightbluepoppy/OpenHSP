@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 char* hsp3ext_getdir(int id);
 
@@ -201,6 +204,39 @@ void freeac(char **ppc)
 //
 //		basic File I/O support
 //
+#ifdef HSPNDK
+#define HSP3_ASSET_MAX 64
+static void *hsp3_asset_tab[HSP3_ASSET_MAX];
+static int   hsp3_asset_n = 0;
+
+static int hsp3_is_asset( FILE *fp )
+{
+	int i;
+	for (i=0;i<hsp3_asset_n;i++) if ( hsp3_asset_tab[i]==(void*)fp ) return 1;
+	return 0;
+}
+static void hsp3_asset_add( FILE *fp )
+{
+	if ( hsp3_asset_n < HSP3_ASSET_MAX ) hsp3_asset_tab[hsp3_asset_n++] = (void*)fp;
+}
+static void hsp3_asset_del( FILE *fp )
+{
+	int i;
+	for (i=0;i<hsp3_asset_n;i++) if ( hsp3_asset_tab[i]==(void*)fp ) {
+		hsp3_asset_tab[i] = hsp3_asset_tab[--hsp3_asset_n];
+		return;
+	}
+}
+#endif
+//	Normalise a path: Elona builds paths with '\', the NDK needs '/'.
+static void hsp3_fixsep( const char *src, char *dst, int n )
+{
+	int i;
+	for (i=0; src[i] && i<n-1; i++) dst[i] = (src[i]=='\\') ? '/' : src[i];
+	dst[i]=0;
+}
+
+
 FILE *hsp3_fopen(char*name, int offset)
 {
 	FILE* hsp3_fp = NULL;
@@ -254,12 +290,35 @@ FILE *hsp3_fopen(char*name, int offset)
 
 #ifdef HSPNDK
 	{
+	char fname_buf[2048];
+	char real_buf[2048];
 	char *fname = name;
 	if ( *name == '*' ) {
 		fname = hgio_getstorage(name+1);
 	}
+	//	(a) Elona builds paths with '\'; the NDK file system needs '/'
+	hsp3_fixsep( fname, fname_buf, sizeof(fname_buf) );
+	fname = fname_buf;
+	//	(b) try the real (extracted) file system first
+	if ( fname[0]=='/' ) {
+		strncpy( real_buf, fname, sizeof(real_buf)-1 ); real_buf[sizeof(real_buf)-1]=0;
+	} else {
+		strncpy( real_buf, hgio_getstorage(fname), sizeof(real_buf)-1 ); real_buf[sizeof(real_buf)-1]=0;
+	}
+	{
+		FILE *rf = fopen( real_buf, "rb" );
+		if ( rf != NULL ) {
+			if ( offset > 0 ) fseek( rf, offset, SEEK_SET );
+			return rf;
+		}
+	}
+	//	(c) fall back to the APK assets
 	hsp3_fp = hgio_android_fopen(fname,offset);
-	if (hsp3_fp == NULL) return NULL;
+	if (hsp3_fp == NULL) {
+		__android_log_print(ANDROID_LOG_ERROR, "hsp3dish", "hsp3_fopen FAIL: [%s]", fname);
+		return NULL;
+	}
+	hsp3_asset_add(hsp3_fp);
 	return hsp3_fp;
 	}
 #endif
@@ -314,11 +373,13 @@ FILE* hsp3_fopenwrite(char* fname8, int offset)
 
 #else
 
+	char fname_buf[2048];
 	char *fname;
-	fname = fname8;
+	hsp3_fixsep( fname8, fname_buf, sizeof(fname_buf) );
+	fname = fname_buf;
 #ifdef HSPNDK
 	if ( *fname != '/' ) {
-		fname = hgio_getstorage(fname8);
+		fname = hgio_getstorage(fname);
 	}
 #endif
 	// Linux
@@ -338,9 +399,13 @@ FILE* hsp3_fopenwrite(char* fname8, int offset)
 void hsp3_fclose(FILE* ptr)
 {
 #ifdef HSPNDK
-	{
-	return hgio_android_fclose(ptr);
+	if ( hsp3_is_asset(ptr) ) {
+		hsp3_asset_del(ptr);
+		hgio_android_fclose(ptr);
+		return;
 	}
+	fclose(ptr);
+	return;
 #endif
 
 	fclose(ptr);
@@ -358,19 +423,30 @@ int hsp3_flength(char* name)
 
 #ifdef HSPNDK
 	{
-	int length = hgio_file_exist( name );
-	if ( length>=0 ) return length;
-	char *fname = name;
-	if ( *fname != '/' ) {
-		fname = hgio_getstorage(name);
+	char fname_buf[2048];
+	char real_buf[2048];
+	char *fname;
+	hsp3_fixsep( name, fname_buf, sizeof(fname_buf) );
+	fname = fname_buf;
+	if ( fname[0]=='/' ) {
+		strncpy( real_buf, fname, sizeof(real_buf)-1 ); real_buf[sizeof(real_buf)-1]=0;
+	} else {
+		strncpy( real_buf, hgio_getstorage(fname), sizeof(real_buf)-1 ); real_buf[sizeof(real_buf)-1]=0;
 	}
-	FILE* fp = fopen(fname, "rb");
+	{
+	FILE* fp = fopen(real_buf, "rb");
 	if (fp) {
 		fseek(fp, 0, SEEK_END);
 		int length = (int)ftell(fp);
 		fclose(fp);
 		return length;
 	}
+	}
+	{
+	int length = hgio_file_exist( fname );
+	if ( length>=0 ) return length;
+	}
+	__android_log_print(ANDROID_LOG_ERROR, "hsp3dish", "hsp3_flength FAIL: [%s]", fname);
 	}
 #endif
 
@@ -392,9 +468,8 @@ int hsp3_fread( FILE* ptr, void *mem, int size )
 	if (size <= 0) return 0;
 
 #ifdef HSPNDK
-	{
-	return hgio_android_fread(ptr,mem,size);
-	}
+	if ( hsp3_is_asset(ptr) ) return hgio_android_fread(ptr,mem,size);
+	return (int)fread(mem, 1, size, ptr);
 #endif
 
 	int len = (int)fread(mem, 1, size, ptr);
@@ -407,9 +482,8 @@ int hsp3_fseek(FILE* ptr, int offset, int whence)
 	if (ptr == NULL) return -1;
 
 #ifdef HSPNDK
-	{
-	return hgio_android_seek(ptr,offset,whence);
-	}
+	if ( hsp3_is_asset(ptr) ) return hgio_android_seek(ptr,offset,whence);
+	return fseek(ptr,offset,whence);
 #endif
 
 	return fseek(ptr,offset,whence);

@@ -2862,11 +2862,7 @@ int CToken::PutLIB( int flag, char *name )
 
 	lib.flag = flag;
 	lib.nameidx = i;
-#ifdef PTR64BIT
-	lib.p_hlib = 0;
-#else
 	lib.hlib = NULL;
-#endif
 	lib.clsid = -1;
 	li_buf->PutData( &lib, sizeof(HED_LIBDAT) );
 	//Mesf( "LIB#%d:%s",flag,name );
@@ -2993,6 +2989,7 @@ int CToken::PutStructEnd( int i, char *name, int libindex, int otindex, int func
 	st.prmmax = cg_stnum;
 	st.funcflag = funcflag;
 	st.size = cg_stsize;
+	st.reserved = 0;
 	if ( otindex < 0 ) {
 		st.otindex = 0;
 		st.subid = otindex;
@@ -3032,6 +3029,7 @@ int CToken::PutStructEndDll( char *name, int libindex, int subid, int otindex )
 	st.funcflag = 0;
 	st.size = cg_stsize;
 	st.otindex = otindex;
+	st.reserved = 0;
 	fi_buf->PutData( &st, sizeof(HED_STRUCTDAT) );
 	//Mesf( "#%d : %s(LIB%d) prm%d size%d ot%d", i, name, libindex, cg_stnum, cg_stsize, otindex );
 	return i;

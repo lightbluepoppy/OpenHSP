@@ -36,10 +36,25 @@ void ChangeTex( int id );
 void DeleteTex( int id );
 void DeleteTexInf( TEXINF *t );
 
+/* HSP colour-key textures (gmode 4).
+   GetKeyedTex returns a TEXINF id whose pixels equal to `key` (0xRRGGBB)
+   have alpha 0.  Created once per (source texture, key) pair from the
+   source resource file and cached; returns -1 when no keyed copy is
+   possible (memory texture / empty buffer). */
+int GetKeyedTex( int srcid, int key );
+void InvalidateKeyedTex( int srcid );
+/* Optional provider that returns the live pixels of a texture (RGBA,
+   padded sx*sy, top row first, mem_ini-allocated).  The GLES backend
+   installs one so buffers without a resource file (composited PCC sheets,
+   map buffers) can still be keyed. */
+typedef unsigned char *(*TEXPIXPROVIDER)( TEXINF *t );
+void SetTexPixelProvider( TEXPIXPROVIDER fn );
+
 void TexProc( void );
 
-int RegistTexMem( unsigned char *ptr, int size );
+int RegistTexMem( unsigned char *ptr, int size, const char *srcname = 0 );
 int RegistTex( char *fname );
+int OverlayTex( int texid, char *fname, int dx, int dy, int dstw, int dsth );
 int MakeEmptyTex( int width, int height );
 int MakeEmptyTexBuffer( int width, int height );
 

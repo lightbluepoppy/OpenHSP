@@ -1,0 +1,1 @@
+hsp3dish/gameplay/android/app/jni/javafunc.h

@@ -1,0 +1,187 @@
+/*
+ *	Offscreen buffers for the Android/GLES1 backend.
+ *
+ *	The emulator's GLES1 front-end (ANGLE) does NOT advertise
+ *	GL_OES_framebuffer_object, so glGenFramebuffersOES fails with
+ *	GL_INVALID_OPERATION (0x502) and every `buffer` / gsel target silently
+ *	dropped its draw calls.  Instead we render buffers into an EGL pbuffer
+ *	surface (a real drawable, fully supported in GLES1) owned by a second
+ *	context that shares textures with the window context, and copy the
+ *	result into the buffer's texture with glCopyTexSubImage2D.
+ */
+
+static EGLSurface pb_surface = EGL_NO_SURFACE;
+static EGLContext pb_context = EGL_NO_CONTEXT;
+static EGLConfig  pb_config  = NULL;
+static int        pb_w = 0, pb_h = 0;
+static int        pb_ready = -1;	// -1=unknown 0=failed 1=ok
+static BMSCR     *cur_fbo_bm = NULL;
+static int        cur_fbo_tex = 0;
+
+static void hgio_unbind_fbo( void );
+
+static int hgio_fbo_init( void )
+{
+	EGLint n = 0;
+	if ( pb_ready >= 0 ) return pb_ready;
+	pb_ready = 0;
+	if ( appengine == NULL || appengine->display == EGL_NO_DISPLAY ) return 0;
+	{
+		EGLint attrs[] = {
+			EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT,
+			EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+			EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+			EGL_ALPHA_SIZE, 8, EGL_NONE
+		};
+		if ( eglChooseConfig( appengine->display, attrs, &pb_config, 1, &n ) != EGL_TRUE || n < 1 ) {
+			LOGI("pbuffer: no EGL config (0x%x)", eglGetError());
+			return 0;
+		}
+	}
+	pb_context = eglCreateContext( appengine->display, pb_config, appengine->context, NULL );
+	if ( pb_context == EGL_NO_CONTEXT ) {
+		LOGI("pbuffer: eglCreateContext failed 0x%x", eglGetError());
+		return 0;
+	}
+	pb_ready = 1;
+	LOGI("pbuffer: offscreen buffers ready");
+	return 1;
+}
+
+/* Copy whatever is drawn in the pbuffer back into the buffer's texture. */
+static void pb_flush( void )
+{
+	if ( cur_fbo_tex < 0 ) return;
+	{
+		TEXINF *t = GetTex( cur_fbo_tex );
+		if ( t != NULL && t->mode != TEXMODE_NONE ) {
+			ChangeTex( t->texid );
+			glCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, 0, 0, t->sx, t->sy );
+		}
+	}
+	cur_fbo_tex = -1;
+}
+
+static int pb_resize( int w, int h )
+{
+	EGLint attrs[5];
+	int ew, eh;
+	if ( pb_surface != EGL_NO_SURFACE && pb_w >= w && pb_h >= h ) return 1;
+	pb_flush();
+	if ( pb_surface != EGL_NO_SURFACE ) {
+		eglDestroySurface( appengine->display, pb_surface );
+		pb_surface = EGL_NO_SURFACE;
+	}
+	ew = 1; while ( ew < w ) ew <<= 1;
+	eh = 1; while ( eh < h ) eh <<= 1;
+	attrs[0] = EGL_WIDTH;  attrs[1] = ew;
+	attrs[2] = EGL_HEIGHT; attrs[3] = eh;
+	attrs[4] = EGL_NONE;
+	pb_surface = eglCreatePbufferSurface( appengine->display, pb_config, attrs );
+	if ( pb_surface == EGL_NO_SURFACE ) {
+		LOGI("pbuffer: eglCreatePbufferSurface failed 0x%x (%dx%d)", eglGetError(), ew, eh);
+		return 0;
+	}
+	pb_w = ew; pb_h = eh;
+	return 1;
+}
+
+/* Restore the main window surface as the render target. */
+static void hgio_unbind_fbo( void )
+{
+	if ( cur_fbo_bm == NULL && cur_fbo_tex <= 0 ) return;
+	pb_flush();
+	if ( appengine != NULL && appengine->surface != EGL_NO_SURFACE ) {
+		eglMakeCurrent( appengine->display, appengine->surface, appengine->surface, appengine->context );
+	}
+	cur_fbo_bm = NULL;
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	{
+		float ox = (float)_bgsx;
+		float oy = (float)_bgsy;
+		glOrthof( 0, ox, -oy, 0, -100, 100 );
+		glViewport( (GLint)_originX, (GLint)_originY, (GLsizei)(ox * _scaleX), (GLsizei)(oy * _scaleY) );
+	}
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+}
+
+static int hgio_bind_tex_fbo( BMSCR *bm, int tex_idx, int clear_white )
+{
+	TEXINF *t;
+	if ( !hgio_fbo_init() ) return 0;
+	t = GetTex( tex_idx );
+	if ( t == NULL || t->mode == TEXMODE_NONE ) return 0;
+
+	if ( cur_fbo_bm == bm && cur_fbo_tex == tex_idx ) return 1;
+
+	pb_flush();
+	if ( !pb_resize( t->sx, t->sy ) ) return 0;
+
+	if ( eglMakeCurrent( appengine->display, pb_surface, pb_surface, pb_context ) != EGL_TRUE ) {
+		LOGI("pbuffer: makeCurrent failed 0x%x", eglGetError());
+		return 0;
+	}
+
+	glDisable( GL_LIGHTING );
+	glDisable( GL_CULL_FACE );
+	glDisable( GL_DEPTH_TEST );
+	glEnable( GL_TEXTURE_2D );
+	glEnableClientState( GL_VERTEX_ARRAY );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	glDisableClientState( GL_COLOR_ARRAY );
+
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	glOrthof( 0, (float)t->sx, -(float)t->sy, 0, -100, 100 );
+	glViewport( 0, 0, t->sx, t->sy );
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+
+	glDisable( GL_BLEND );
+	glColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	if ( clear_white ) {
+		glClearColor( 1.0f, 1.0f, 1.0f, 1.0f );
+		glClear( GL_COLOR_BUFFER_BIT );
+	} else {
+		/* preserve the buffer's previous content */
+		GLfloat verts[8] = { 0.0f, 0.0f,  0.0f, -(float)t->sy,  (float)t->sx, 0.0f,  (float)t->sx, -(float)t->sy };
+		GLfloat uvs[8]   = { 0.0f, 1.0f,  0.0f, 0.0f,          (float)t->ratex, 1.0f, (float)t->ratex, 0.0f };
+		ChangeTex( t->texid );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		glVertexPointer( 2, GL_FLOAT, 0, verts );
+		glTexCoordPointer( 2, GL_FLOAT, 0, uvs );
+		glDrawArrays( GL_TRIANGLE_STRIP, 0, 4 );
+	}
+
+	cur_fbo_bm = bm;
+	cur_fbo_tex = tex_idx;
+	return 1;
+}
+
+static int hgio_bind_target( BMSCR *bm )
+{
+	if ( bm == NULL ) return 0;
+	if ( bm->type == HSPWND_TYPE_MAIN ) {
+		if ( cur_fbo_bm != NULL ) hgio_unbind_fbo();
+		return 1;
+	}
+	if ( !hgio_fbo_init() ) return 0;
+	if ( bm->type != HSPWND_TYPE_BUFFER && bm->type != HSPWND_TYPE_OFFSCREEN ) return 0;
+
+	if ( bm->texid < 0 ) {
+		if ( bm->sx <= 0 || bm->sy <= 0 ) return 0;
+		hgio_buffer( bm );
+		if ( bm->texid < 0 ) return 0;
+		return hgio_bind_tex_fbo( bm, bm->texid, 1 );
+	}
+	return hgio_bind_tex_fbo( bm, bm->texid, 0 );
+}
+
+static void hgio_present_main_fbo( void )
+{
+	hgio_unbind_fbo();
+}

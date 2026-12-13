@@ -373,6 +373,7 @@ int dirlist( char *fname, char **target, int p3 )
 	//sh = opendir( get_current_dir_name() );
 	getcwd( curdir, _MAX_PATH );
 	sh = opendir( curdir );	// get_current_dir_nameはMinGWで通らなかったのでとりあえず
+	if ( sh == NULL ) return 0;
 
 	fd = readdir( sh );
 	while( fd != NULL ) {

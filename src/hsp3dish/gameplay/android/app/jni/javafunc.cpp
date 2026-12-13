@@ -16,6 +16,7 @@
 #include "hsp3/hsp3config.h"
 #include "hsp3/strbuf.h"
 #include "hsp3dish/hsp3gr.h"
+#include "hsp3dish/hgio.h"
 #include "hsp3/supio.h"
 #include "hsp3embed/hsp3embed.h"
 
@@ -47,16 +48,29 @@ static JavaVM *m_vm;
 static char *jcall_void_str( const char *name ) {
 	//	call JavaMethod ( char*(void) )
     JNIEnv* env;
-    char *p;
+    char *p = (char *)"";
 
 	m_vm->AttachCurrentThread(&env, NULL);
     jclass clazz = env->GetObjectClass(m_engine->app->activity->clazz);
     jmethodID methodj = env->GetMethodID(clazz, name, "()Ljava/lang/String;");
+    if (env->ExceptionCheck() || methodj == NULL) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_WARN, "hsp3dish", "jcall_void_str: missing Java method '%s'", name ? name : "");
+        env->DeleteLocalRef( clazz );
+        m_vm->DetachCurrentThread();
+        return p;
+    }
     jstring jstr = (jstring)env->CallObjectMethod(m_engine->app->activity->clazz, methodj);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_WARN, "hsp3dish", "jcall_void_str: exception in '%s'", name ? name : "");
+        jstr = NULL;
+    }
     if (jstr != NULL) {
         char* str = (char *)env->GetStringUTFChars(jstr, NULL);
         p = hsp3eb_stmp( str );
         env->ReleaseStringUTFChars(jstr, str);
+        env->DeleteLocalRef( jstr );
     }
 	env->DeleteLocalRef( clazz );
 	m_vm->DetachCurrentThread();
@@ -74,7 +88,19 @@ static int jcall_int_int( const char *name, int val ) {
     jclass clazz = env->GetObjectClass(m_engine->app->activity->clazz);
 
     jmethodID methodj = env->GetMethodID(clazz, name, "(I)I");
+    if (env->ExceptionCheck() || methodj == NULL) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_WARN, "hsp3dish", "jcall_int_int: missing Java method '%s' (val=%d)", name ? name : "", val);
+        env->DeleteLocalRef( clazz );
+        m_vm->DetachCurrentThread();
+        return 0;
+    }
     jint value = env->CallIntMethod(m_engine->app->activity->clazz, methodj, prm);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_WARN, "hsp3dish", "jcall_int_int: exception in '%s' (val=%d)", name ? name : "", val);
+        value = 0;
+    }
 
 	env->DeleteLocalRef( clazz );
 	m_vm->DetachCurrentThread();
@@ -92,7 +118,23 @@ static int jcall_SSI_int( const char *name, char *str1, char *str2, int val ) {
     jclass clazz = env->GetObjectClass(m_engine->app->activity->clazz);
 
     jmethodID methodj = env->GetMethodID(clazz, name, "(Ljava/lang/String;Ljava/lang/String;I)I");
-    jint value = env->CallIntMethod(m_engine->app->activity->clazz, methodj, env->NewStringUTF(str1), env->NewStringUTF(str2), val );
+    if (env->ExceptionCheck() || methodj == NULL) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_WARN, "hsp3dish", "jcall_SSI_int: missing Java method '%s' (str1=[%s] str2=[%s] val=%d)", name ? name : "", str1 ? str1 : "", str2 ? str2 : "", val);
+        env->DeleteLocalRef( clazz );
+        m_vm->DetachCurrentThread();
+        return 0;
+    }
+    jstring jstr1 = env->NewStringUTF(str1 ? str1 : "");
+    jstring jstr2 = env->NewStringUTF(str2 ? str2 : "");
+    jint value = env->CallIntMethod(m_engine->app->activity->clazz, methodj, jstr1, jstr2, prm );
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        __android_log_print(ANDROID_LOG_WARN, "hsp3dish", "jcall_SSI_int: exception in '%s' (str1=[%s] str2=[%s] val=%d)", name ? name : "", str1 ? str1 : "", str2 ? str2 : "", val);
+        value = 0;
+    }
+    if (jstr1) env->DeleteLocalRef( jstr1 );
+    if (jstr2) env->DeleteLocalRef( jstr2 );
 
 	env->DeleteLocalRef( clazz );
 	m_vm->DetachCurrentThread();
@@ -114,10 +156,20 @@ JNIEXPORT void JNICALL nativepoke( JNIEnv* env, jobject thiz, jint value, jint v
 	//LOGI( "[nativepoke(%d)(%d)] %d",value,value2, i );
 }
 
+JNIEXPORT void JNICALL nativeKeyEvent( JNIEnv* env, jobject thiz, jint code, jint down )
+{
+	//		Callback from Java touch overlay:
+	//		feed a virtual key press/release into the HSP runtime key state.
+	//		read back by hgio_getkey()/hgio_stick() (see hgiox.cpp).
+	//
+	hgio_setkey( (int)code, (int)down );
+}
+
 //--------------------------------------------------------------------------
 
 static const JNINativeMethod methods[] = {
-	{ "nativepoke", "(II)V", (void *)nativepoke }
+	{ "nativepoke", "(II)V", (void *)nativepoke },
+	{ "nativeKeyEvent", "(II)V", (void *)nativeKeyEvent }
 };
 
 int javafunc_init( struct engine *en ) {
@@ -179,16 +231,16 @@ int j_callVibrator( int val )
 
 int j_dispDialog( char *msg1, char *msg2, int type )
 {
-	HSPCTX *ctx;
-	ctx = hsp3eb_getctx(); 
-	ctx->runmode = RUNMODE_STOP;
-
-	return jcall_SSI_int( "dispDialog", msg1, msg2, type );
+	//	The Java activity has no dispDialog method; calling it aborts the
+	//	process (JNI abort on a NULL methodID). Log the message and carry on.
+	__android_log_print(ANDROID_LOG_ERROR, "hsp3dish", "dialog(%d): [%s] [%s]", type, msg1?msg1:"", msg2?msg2:"");
+	return 0;
 }
 
 
 int j_callActivity( char *msg1, char *msg2, int type )
 {
+	__android_log_print(ANDROID_LOG_INFO, "hsp3dish", "j_callActivity: msg1=[%s] msg2=[%s] type=%d", msg1 ? msg1 : "", msg2 ? msg2 : "", type);
 	int res;
 	res = jcall_SSI_int( "callActivity", msg1, msg2, type );
 	return res;
@@ -223,6 +275,13 @@ char *j_callFontBitmap( const char *in_str, int fontSize, int style, int *o_widt
     jclass clazz = env->GetObjectClass(m_engine->app->activity->clazz);
 
     jmethodID methodj = env->GetMethodID(clazz, "getFontBitmap", "([BIZ)Landroid/graphics/Bitmap;" );
+	if (env->ExceptionCheck() || methodj == NULL) {
+		env->ExceptionClear();
+		__android_log_print(ANDROID_LOG_WARN, "hsp3dish", "j_callFontBitmap: missing Java method 'getFontBitmap'");
+		env->DeleteLocalRef( clazz );
+		m_vm->DetachCurrentThread();
+		return NULL;
+	}
 	jbyteArray text = env->NewByteArray( strlen( in_str ) );
 	env->SetByteArrayRegion( text, 0, strlen( in_str ), (jbyte*)in_str );
 
@@ -292,6 +351,13 @@ char *j_callFontBitmap_s( const char *in_str, int fontSize, int style, int *o_wi
 	m_clazz = m_env->GetObjectClass(m_engine->app->activity->clazz);
 
     jmethodID methodj = m_env->GetMethodID(m_clazz, "getFontBitmap", "([BIZ)Landroid/graphics/Bitmap;" );
+	if (m_env->ExceptionCheck() || methodj == NULL) {
+		m_env->ExceptionClear();
+		__android_log_print(ANDROID_LOG_WARN, "hsp3dish", "j_callFontBitmap_s: missing Java method 'getFontBitmap'");
+		m_env->DeleteLocalRef( m_clazz );
+		m_vm->DetachCurrentThread();
+		return NULL;
+	}
 	jbyteArray text = m_env->NewByteArray( strlen( in_str ) );
 	m_env->SetByteArrayRegion( text, 0, strlen( in_str ), (jbyte*)in_str );
 
