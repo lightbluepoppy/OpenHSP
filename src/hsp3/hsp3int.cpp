@@ -1388,7 +1388,7 @@ static int cmdfunc_intcmd( int cmd )
 		}
 
 	default:
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","ERRU@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	}
 	return RUNMODE_RUN;
 }
@@ -1828,7 +1828,7 @@ static void *reffunc_intfunc( int *type_res, int arg )
 		break;
 
 	default:
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","ERRU@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	}
 
 	//			')'で終わるかを調べる

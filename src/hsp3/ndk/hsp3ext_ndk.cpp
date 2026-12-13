@@ -144,53 +144,255 @@ static void *reffunc_dllfunc( int *type_res, int val )
 	return (void *)&reffunc_dllfunc_value;
 }
 
-static int cmdfunc_dllcmd( int cmd )
-{
-	//		cmdfunc : TYPE_DLLCTRL
-	//		(拡張DLLコントロールコマンド)
-	//
-	code_next();							// 次のコードを取得(最初に必ず必要です)
+/*------------------------------------------------------------*/
+/*
+		External DLL function dispatcher (NDK)
 
-	//		Native re-implementation of the elona.dll / hspext_ext.dll
-	//		graphics helpers (grotate, gfini, gfinc, gfdec, gfcopy).
-	//		See elona_dll_ndk.cpp.  Returns 1 when the call was handled.
-	//
+		Elona declares ~87 functions through #uselib/#func. None of
+		the real Windows DLLs exist on Android, so every call is
+		routed here. Each declared name gets a defined behaviour:
+		real implementation where it matters (exrand, note system),
+		a safe no-op returning 0 everywhere else. An unimplemented
+		name can therefore never throw HSPERR_UNKNOWN_CODE again;
+		it is logged once and returns 0.
+*/
+/*------------------------------------------------------------*/
+
+#include "../hsp3code.h"
+#include "../hsp3int.h"
+#include "../hspvar_core.h"
+#include <time.h>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define DLOG(...) __android_log_print(ANDROID_LOG_ERROR, "hsp3dish", __VA_ARGS__)
+#else
+#define DLOG(...) do{}while(0)
+#endif
+
+typedef struct {
+	int		i;
+	double	d;
+	char	*s;
+	void	*p;
+	PVal	*pval;
+	APTR	aptr;
+} DLLVAL;
+
+//	Read every declared parameter (per STRUCTPRM) so the code stream
+//	stays aligned, exactly like the official FFI marshaller does.
+static void dll_read_params( STRUCTDAT *st, DLLVAL *v )
+{
+	STRUCTPRM *prm = &hspctx->mem_minfo[ st->prmindex ];
+	int i;
+	for (i=0; i<st->prmmax; i++) {
+		v[i].i=0; v[i].d=0; v[i].s=NULL; v[i].p=NULL; v[i].pval=NULL; v[i].aptr=0;
+		switch( prm[i].mptype ) {
+		case MPTYPE_INUM:
+			v[i].i = code_getdi(0);
+			break;
+		case MPTYPE_DNUM:
+		case MPTYPE_FLOAT:
+			v[i].d = code_getdd(0.0);
+			break;
+		case MPTYPE_STRING:
+		case MPTYPE_LOCALSTRING:
+		case MPTYPE_LOCALWSTR:
+			v[i].s = code_gets();
+			break;
+		case MPTYPE_FLEXSPTR:
+		case MPTYPE_FLEXWPTR: {
+			/* A "flexible" slot: the ax allows either a string or an integer
+			   here (CreateMutexA 0,0,VARIANT_NAME is the common case). Read
+			   one code and keep whichever type actually arrived; reading it
+			   as an int threw TYPE_MISMATCH and killed the script. */
+			int chk = code_get();
+			if ( chk <= PARAM_END ) break;
+			if ( mpval->flag == HSPVAR_FLAG_STR ) {
+				v[i].s = (char *)mpval->pt;
+			} else if ( mpval->flag == HSPVAR_FLAG_INT ) {
+				v[i].i = *(int *)mpval->pt;
+			} else if ( mpval->flag == HSPVAR_FLAG_DOUBLE ) {
+				v[i].d = *(double *)mpval->pt;
+				v[i].i = (int)v[i].d;
+			} else {
+				v[i].pval = mpval;
+				v[i].p = mpval->pt;
+			}
+			break;
+		}
+		case MPTYPE_PVARPTR:
+			v[i].aptr = code_getva( &v[i].pval );
+			v[i].p = HspVarCorePtrAPTR( v[i].pval, v[i].aptr );
+			break;
+		case MPTYPE_PPVAL:
+			v[i].aptr = code_getva( &v[i].pval );
+			v[i].p = v[i].pval;
+			break;
+		case MPTYPE_PBMSCR:
+			v[i].p = NULL;			// implicit, consumes no code
+			break;
+		case MPTYPE_PTR_REFSTR:
+			v[i].p = hspctx->refstr;
+			break;
+		case MPTYPE_PTR_EXINFO:
+			v[i].p = exinfo;
+			break;
+		case MPTYPE_NULLPTR:
+			v[i].p = NULL;
+			break;
+		default:
+			v[i].i = code_getdi(0);	// best effort
+			break;
+		}
+	}
+}
+
+//	Normalise "_exrand_randomize@16" -> "exrand_randomize"
+static void dll_norm_name( const char *src, char *dst, int n )
+{
+	int i=0, j=0;
+	if ( src[0]=='_' ) i=1;
+	while ( src[i] && src[i]!='@' && j<n-1 ) dst[j++]=src[i++];
+	dst[j]=0;
+}
+
+static int dll_logged[256];
+static const char *dll_logged_name[256];
+static int dll_logged_n = 0;
+
+static void dll_log_stub( const char *nm )
+{
+	int i;
+	for (i=0; i<dll_logged_n; i++) if (strcmp(dll_logged_name[i], nm)==0) return;
+	if (dll_logged_n < 256) { dll_logged_name[dll_logged_n++] = strdup(nm); }
+	DLOG("DLL stub (no-op -> 0): %s", nm);
+}
+
+/*------------------- real implementations -------------------*/
+
+static int h_exrand_randomize( DLLVAL *v )
+{
+	srand( (unsigned int)v[0].i );
+	return 0;
+}
+
+static int h_exrand_rnd( DLLVAL *v )
+{
+	int m = v[1].i;
+	if ( m <= 0 ) m = 1;
+	if ( v[0].p ) *(int *)v[0].p = (int)(rand() % m);
+	return 0;
+}
+
+static int h_xnotesel( DLLVAL *v )
+{
+	if ( v[0].pval ) hsp3_note_select( v[0].pval, v[0].aptr );
+	return 0;
+}
+
+static int h_xnoteadd( DLLVAL *v )
+{
+	if ( v[1].s ) hsp3_note_add( v[1].s, v[2].i, v[3].i );
+	return 0;
+}
+
+typedef int (*DLLFN)( DLLVAL *v );
+typedef struct { const char *name; DLLFN fn; } DLLENTRY;
+
+static DLLENTRY dll_table[] = {
+	{ "exrand_randomize",	h_exrand_randomize },
+	{ "exrand_rnd",			h_exrand_rnd },
+	{ "xnotesel",			h_xnotesel },
+	{ "xnoteadd",			h_xnoteadd },
+	{ NULL, NULL }
+};
+
+static int dll_call( int cmd, int mask )
+{
+	STRUCTDAT *st;
+	DLLVAL v[16];
+	char nm[128];
+	int i, res = 0;
+
+	code_next();							// fetch next code (required first)
+
+	if ( cmd < 0 || cmd >= hspctx->hsphed->max_finfo ) {
+		DLOG("dll_call bad cmd=%d", cmd);
+		return RUNMODE_RUN;
+	}
+	st = &hspctx->mem_finfo[cmd];
+	dll_norm_name( hspctx->mem_mds + st->nameidx, nm, sizeof(nm) );
+
+	/* Real implementations first: zlib save compression and the Elona DLL
+	   wrappers read their own parameters and return 1 when they handled the
+	   call, so they must be tried before the generic stub path. */
 	if ( z_dll_call( hspctx, exinfo, cmd ) ) return RUNMODE_RUN;
 	if ( elona_dll_call( hspctx, exinfo, cmd ) ) return RUNMODE_RUN;
 
-	switch( cmd ) {							// サブコマンドごとの分岐
-	default: {
-		/* A DLL function this port does not implement yet: consume the
-		   parameters the ax declared so the code stream stays aligned, then
-		   report it once with the function name. Without the skip the very
-		   next command reads garbage and the whole script dies. */
-		/* A DLL function this port does not implement yet. Consume exactly the
-		   parameters the ax declared, using each declared type, so the code
-		   stream stays aligned; then return 0 like a stub. Reading them with a
-		   single generic call shifted the stream and killed the script. */
-		STRUCTDAT *st = &hspctx->mem_finfo[cmd];
-		const char *nm = ( st->nameidx > 0 ) ?
-			(const char *)( hspctx->mem_mds + st->nameidx ) : "?";
-		int i;
-		for ( i = 0; i < st->prmmax; i++ ) {
-			STRUCTPRM *pm = &hspctx->mem_minfo[ st->prmindex + i ];
-			PVal *pval; int sz;
-			switch ( pm->mptype ) {
-			case MPTYPE_INUM:
-			case MPTYPE_LABEL: code_getdi( 0 ); break;
-			case MPTYPE_DNUM:
-			case MPTYPE_FLOAT: code_getd(); break;
-			case MPTYPE_STRING: code_gets(); break;
-			default: code_getvptr( &pval, &sz ); break;
-			}
-		}
-		__android_log_print( 6, "hsp3dish", "zcall %s prmmax=%d (stub->0)", nm, st->prmmax );
-		hspctx->stat = 0;
-		return RUNMODE_RUN;
-	}
+	if ( (st->otindex & mask) == 0 ) {
+		DLOG("dll_call otindex mismatch: %s (ot=%d mask=%d)", nm, st->otindex, mask);
+		throw HSPERR_SYNTAX;
 	}
 
+	DLOG( "dll_call enter %s prmmax=%d", nm, st->prmmax );
+	if ( st->prmmax > 16 ) {
+		DLOG("dll_call too many params: %s (%d)", nm, st->prmmax);
+		dll_read_params( st, v );
+	} else {
+		dll_read_params( st, v );
+	}
+
+	/* Declarations like  #func sortnote2 "_sortnote@16" pexinfo,nullptr,...  carry
+	   marker types that consume no code, while the call site still passes
+	   arguments (sortnote2 buff, 1). Drain whatever is left so the stream stays
+	   on the next command; without this the next statement reads the leftover
+	   arguments and throws SYNTAX. */
+	while ( 1 ) {
+		int chk = code_get();
+		if ( chk <= PARAM_END ) break;
+	}
+
+	for (i=0; dll_table[i].name; i++) {
+		if ( strcmp( dll_table[i].name, nm )==0 ) {
+			res = dll_table[i].fn( v );
+			break;
+		}
+	}
+	if ( dll_table[i].name == NULL ) {
+		dll_log_stub( nm );
+		res = 0;
+	}
+
+	hspctx->stat = res;
 	return RUNMODE_RUN;
+}
+
+static int cmdfunc_dllcmd( int cmd )
+{
+	//		cmdfunc : TYPE_DLLFUNC (#func)
+	//
+	return dll_call( cmd, STRUCTDAT_OT_STATEMENT );
+}
+
+static int reffunc_intfunc_ivalue;
+
+static void *reffunc_dllcmd( int *type_res, int arg )
+{
+	//		reffunc : TYPE_DLLFUNC (#cfunc)
+	//
+	if ( *exinfo->nptype != TYPE_MARK ) throw HSPERR_INVALID_FUNCPARAM;
+	if ( *exinfo->npval != '(' ) throw HSPERR_INVALID_FUNCPARAM;
+
+	*type_res = HSPVAR_FLAG_INT;
+	dll_call( arg, STRUCTDAT_OT_FUNCTION );
+	reffunc_intfunc_ivalue = hspctx->stat;
+
+	if ( *exinfo->nptype != TYPE_MARK ) throw HSPERR_INVALID_FUNCPARAM;
+	if ( *exinfo->npval != ')' ) throw HSPERR_INVALID_FUNCPARAM;
+	code_next();
+
+	return &reffunc_intfunc_ivalue;
 }
 
 
@@ -207,13 +409,9 @@ void hsp3typeinit_dllcmd( HSP3TYPEINFO *info )
 
 	hspctx = info->hspctx;
 	exinfo = info->hspexinfo;
-	//type = exinfo->nptype;
-	//val = exinfo->npval;
-	//exflg = exinfo->npexflg;
 
 	info->cmdfunc = cmdfunc_dllcmd;
-	info->reffunc = reffunc_dllfunc;
-	info->reffunc = reffunc_dllfunc;
+	info->reffunc = reffunc_dllcmd;
 	info->termfunc = termfunc_dllcmd;
 
 	InitSystemInformation();

@@ -88,7 +88,7 @@ static void *HspVarStruct_ArrayObject( PVal *pval, int *mptype )
 {
 	//		配列要素の指定 (文字列/連想配列用)
 	//
-	throw( HSPERR_UNSUPPORTED_FUNCTION );
+	{ __android_log_print(6,"hsp3dish","ERRV@%d",__LINE__); throw( HSPERR_UNSUPPORTED_FUNCTION ); };
 	return NULL;
 }
 */
@@ -126,7 +126,7 @@ static void HspVarStruct_Set( PVal *pval, PDAT *pdat, const void *in )
 // INVALID
 static void HspVarStruct_Invalid( PDAT *pval, const void *val )
 {
-	throw( HSPERR_UNSUPPORTED_FUNCTION );
+	{ __android_log_print(6,"hsp3dish","ERRV@%d",__LINE__); throw( HSPERR_UNSUPPORTED_FUNCTION ); };
 }
 */
 

@@ -247,7 +247,7 @@ int HspWnd::Picload( int id, char *fname, int mode )
 		MakeBmscrFromResource( id, fname );
 		break;
 	default:
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	}
 	return 0;
 }

@@ -163,7 +163,7 @@ static void *HspVarStr_ArrayObject( PVal *pval, int *arg )
 	//		配列要素の指定 (文字列/連想配列用)
 	//		( Reset後に次元数だけ連続で呼ばれます )
 	//
-	throw HSPERR_UNSUPPORTED_FUNCTION;
+	{ __android_log_print(6,"hsp3dish","ERRV@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 }
 */
 
@@ -222,7 +222,7 @@ static void HspVarStr_NeI( PDAT *pdat, const void *val )
 // INVALID
 static void HspVarStr_Invalid( PDAT *pval, const void *val )
 {
-	throw( HSPERR_UNSUPPORTED_FUNCTION );
+	{ __android_log_print(6,"hsp3dish","ERRV@%d",__LINE__); throw( HSPERR_UNSUPPORTED_FUNCTION ); };
 }
 */
 

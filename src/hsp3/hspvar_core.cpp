@@ -106,7 +106,7 @@ int HspVarCoreAddType()
 
 static void PutInvalid( void )
 {
-	throw( HSPERR_UNSUPPORTED_FUNCTION );
+	{ __android_log_print(6,"hsp3dish","ERRV@%d",__LINE__); throw( HSPERR_UNSUPPORTED_FUNCTION ); };
 }
 
 

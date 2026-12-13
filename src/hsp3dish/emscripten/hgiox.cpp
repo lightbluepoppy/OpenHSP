@@ -2377,7 +2377,7 @@ void hgio_copyrot( BMSCR *bm, short xx, short yy, short srcsx, short srcsy, floa
 	//		カレントポジション、描画モードはBMSCRから取得
 	//
 	if ( bm == NULL ) return;
-	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
+	if ( bm->type != HSPWND_TYPE_MAIN ) { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 
 	TEXINF *tex = GetTex( bmsrc->texid );
 	if ( tex->mode == TEXMODE_NONE ) return;
@@ -2482,7 +2482,7 @@ void hgio_square_tex( BMSCR *bm, int *posx, int *posy, BMSCR *bmsrc, int *uvx, i
 	//		四角形(square)テクスチャ描画
 	//
 	if ( bm == NULL ) return;
-	if ( bm->type != HSPWND_TYPE_MAIN ) throw HSPERR_UNSUPPORTED_FUNCTION;
+	if ( bm->type != HSPWND_TYPE_MAIN ) { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 
 	TEXINF *tex = GetTex( bmsrc->texid );
 	if ( tex->mode == TEXMODE_NONE ) return;

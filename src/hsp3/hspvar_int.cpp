@@ -102,7 +102,7 @@ static void *HspVarInt_ArrayObject( PVal *pval, int *mptype )
 {
 	//		配列要素の指定 (文字列/連想配列用)
 	//
-	throw HSPERR_UNSUPPORTED_FUNCTION;
+	{ __android_log_print(6,"hsp3dish","ERRV@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	return NULL;
 }
 */

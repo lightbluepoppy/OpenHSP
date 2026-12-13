@@ -160,7 +160,7 @@ void ex_mref( PVal *pval, int prm )
 	t = HSPVAR_FLAG_INT;
 	size = 4;
 	if ( prm >= GETBM ) {
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	} else {
 		switch( prm ) {
 		case 0x40:
@@ -175,7 +175,7 @@ void ex_mref( PVal *pval, int prm )
 			ptr = ctx; size = sizeof(HSPCTX);
 			break;
 		default:
-			throw HSPERR_UNSUPPORTED_FUNCTION;
+			{ __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		}
 	}
 	HspVarCoreDupPtr( pval, t, ptr, size );
@@ -533,12 +533,14 @@ static int cmdfunc_extcmd( int cmd )
 		bmscr->Pset( p1, p2 );
 		break;
 
-#if 0
 	case 0x0d:								// pget
+		/* Elona reads screen pixels at startup; upstream had this disabled and
+		   the command then fell through to the unsupported default. */
 		p1 = code_getdi(bmscr->cx);
 		p2 = code_getdi(bmscr->cy);
-		bmscr->Pget(p1, p2);
+		ctx->stat = bmscr->Pget(p1, p2);
 		break;
+#if 0
 	case 0x0e:								// syscolor
 		p1 = code_getdi(0);
 		bmscr->SetSystemcolor(p1);
@@ -725,7 +727,7 @@ static int cmdfunc_extcmd( int cmd )
 		p4 = code_getdi( bmscr->gx );
 		p5 = code_getdi( bmscr->gy );
 		src = wnd->GetBmscrSafe( p1 );
-		if ( bmscr->Copy( src, p2, p3, p4, p5 ) ) throw HSPERR_UNSUPPORTED_FUNCTION;
+		if ( bmscr->Copy( src, p2, p3, p4, p5 ) ) { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 		}
 
@@ -742,7 +744,7 @@ static int cmdfunc_extcmd( int cmd )
 		p7 = code_getdi( bmscr->gy );
 		p8 = code_getdi( 0 );
 		src = wnd->GetBmscrSafe( p3 );
-		if ( bmscr->Zoom( p1, p2, src, p4, p5, p6, p7, p8 ) ) throw HSPERR_UNSUPPORTED_FUNCTION;
+		if ( bmscr->Zoom( p1, p2, src, p4, p5, p6, p7, p8 ) ) { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 		}
 
@@ -3234,7 +3236,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			sprite->setSize(p1, p2, p3, p4);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x204:								// es_pat
@@ -3249,7 +3251,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setPattern(p1, p2, p3, p4, p5);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x205:								// es_link
@@ -3261,7 +3263,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setLink(p1, p2);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x206:								// es_clear
@@ -3273,7 +3275,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			sprite->clear(p1, p2);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x207:								// es_new
@@ -3303,7 +3305,7 @@ static int cmdfunc_extcmd( int cmd )
 			p1 = sprite->getEmptySpriteNo(p2, a, 1);
 			code_setva(p_pval, p_aptr, HSPVAR_FLAG_INT, &p1);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x208:								// es_get
@@ -3319,7 +3321,7 @@ static int cmdfunc_extcmd( int cmd )
 			ctx->stat = sprite->getParameter(p2, p3, &p1);
 			code_setva(p_pval, p_aptr, HSPVAR_FLAG_INT, &p1);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x209:								// es_setp
@@ -3333,7 +3335,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setParameter(p1, p2, p3, p4);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x20a:								// es_find
@@ -3351,7 +3353,7 @@ static int cmdfunc_extcmd( int cmd )
 			p1 = sprite->find(p2, p3,p4,p5);
 			code_setva(p_pval, p_aptr, HSPVAR_FLAG_INT, &p1);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x20b:								// es_check
@@ -3375,7 +3377,7 @@ static int cmdfunc_extcmd( int cmd )
 			}
 			code_setva(p_pval, p_aptr, HSPVAR_FLAG_INT, &p1);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x20c:								// es_offset
@@ -3400,7 +3402,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpritePosChr(p1, p2, p3, p4, p5, p6);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x20e:								// es_flag
@@ -3413,7 +3415,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteFlag(p1, p2, p3);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x20f:								// es_chr
@@ -3425,7 +3427,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteChr(p1, p2);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x210:								// es_type
@@ -3437,7 +3439,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteType(p1, p2);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x211:								// es_kill
@@ -3448,7 +3450,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			sprite->clear(p1);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x212:								// es_pos
@@ -3462,7 +3464,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpritePos(p1, p2, p3, p4);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x213:								// es_setrot
@@ -3477,7 +3479,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteRotate(p1, p2, p3, p4, p5);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x214:								// es_apos
@@ -3491,7 +3493,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteAddPosRate(p1, p2, p3, p4);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x215:								// es_setgosub
@@ -3502,7 +3504,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			sprite->setSpriteCallback(p1, sbr);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x216:								// es_adir
@@ -3515,7 +3517,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteAddDir(p1, p2, p3);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x217:								// es_aim
@@ -3529,7 +3531,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteAim(p1, p2, p3, p4);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x218:								// es_draw
@@ -3544,7 +3546,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->draw(p1, p2, p3, p4, p5);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x219:								// es_gravity
@@ -3555,7 +3557,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setGravity(p1, p2, p3);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x21a:								// es_bound
@@ -3566,7 +3568,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setBound(p1, p2, p3);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x21b:								// es_fade
@@ -3577,7 +3579,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteFade(p1, p2, p3);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x21c:								// es_effect
@@ -3588,7 +3590,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteEffect(p1, p2, p3);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x21d:								// es_move
@@ -3606,7 +3608,7 @@ static int cmdfunc_extcmd( int cmd )
 				ctx->stat = sprite->draw(p2, p3, mode, -1, -1);
 			}
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x21e:								// es_setpri
@@ -3616,7 +3618,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			sprite->setSpritePriority(p1,p2);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x21f:								// es_put
@@ -3638,7 +3640,7 @@ static int cmdfunc_extcmd( int cmd )
 			else {
 				ctx->stat = sprite->put(p1, p2, p3, p4, p5, p6, p7, bmscr->mulcolor);
 			}
-		} else throw HSPERR_UNSUPPORTED_FUNCTION;
+		} else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x220:								// es_ang
@@ -3722,7 +3724,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			p1 = sprite->getEmptySpriteNo(p2, a, p4);
 			code_setva(p_pval, p_aptr, HSPVAR_FLAG_INT, &p1);
-		} else throw HSPERR_UNSUPPORTED_FUNCTION;
+		} else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x226:								// es_patanim
@@ -3761,7 +3763,7 @@ static int cmdfunc_extcmd( int cmd )
 				}
 			}
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		ctx->stat = res;
 		//code_setva(p_pval, p_aptr, HSPVAR_FLAG_INT, &res);
 		break;
@@ -3787,7 +3789,7 @@ static int cmdfunc_extcmd( int cmd )
 				code_setva(p_pval2, p_aptr2, HSPVAR_FLAG_INT, &yy);
 			}
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		ctx->stat = res;
 		break;
 	}
@@ -3816,7 +3818,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			res = sprite->setMap(p1, vptr, p2, p3, p4, p5, bufid, opt);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		ctx->stat = res;
 		break;
 	}
@@ -3836,7 +3838,7 @@ static int cmdfunc_extcmd( int cmd )
 			res = sprite->putMap(p2, p3, p1);
 			if (res < 0) throw HSPERR_ILLEGAL_FUNCTION;
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		ctx->stat = res;
 		break;
 	}
@@ -3857,7 +3859,7 @@ static int cmdfunc_extcmd( int cmd )
 			res = sprite->setMapMes(p1,p2,p3,msgtmp,p4);
 			if (res < 0) throw HSPERR_ILLEGAL_FUNCTION;
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		ctx->stat = res;
 		break;
 	}
@@ -3871,7 +3873,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteParent(p1, p2, p3);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x22c:								// es_modaxis
@@ -3887,7 +3889,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->modifySpriteAxis(p1, p2, p3, p4, p5, p6);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x22d:								// es_arot
@@ -3901,7 +3903,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteAddRotZoom(p1, p2, p3, p4);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x22e:								// es_bgparam
@@ -4020,7 +4022,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteMapLink(p1, p2);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x234:								// es_stick
@@ -4057,7 +4059,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->registSpriteDecoration(p1, p2, p3, p4, p5, p6);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x237:								// es_setdeco
@@ -4070,7 +4072,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteDecoration(p1, p2, p3);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x238:								// es_bgfetch
@@ -4084,7 +4086,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->fetchMap(p1, p2, p3, p4);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x239:								// es_sizeex
@@ -4104,7 +4106,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			sprite->setSizeEx(p1, p2, p3, p4, p5, p6, p7, p8, p9);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x23a:								// es_spropt
@@ -4116,7 +4118,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			sprite->setSpriteScaleOption(p1,p2);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x23b:								// es_nearobj
@@ -4134,7 +4136,7 @@ static int cmdfunc_extcmd( int cmd )
 			res = sprite->getNear(p1, p2, p3);
 			code_setva(p_pval, p_aptr, HSPVAR_FLAG_INT, &res);
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 	case 0x23c:								// es_sprlife
@@ -4147,7 +4149,7 @@ static int cmdfunc_extcmd( int cmd )
 		if (sprite->sprite_enable) {
 			ctx->stat = sprite->setSpriteLife( p1, p2, p3 );
 		}
-		else throw HSPERR_UNSUPPORTED_FUNCTION;
+		else { __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 		break;
 	}
 
@@ -4155,7 +4157,7 @@ static int cmdfunc_extcmd( int cmd )
 #endif
 
 	default:
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","extcmd UNHANDLED cmd=0x%x", cmd); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	}
 	return RUNMODE_RUN;
 }
@@ -4276,7 +4278,7 @@ static int get_ginfo( int arg )
 		return 0;
 
 	default:
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	}
 	return 0;
 }
@@ -4342,7 +4344,7 @@ static void *reffunc_function( int *type_res, int arg )
 		break;
 
 	default:
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	}
 
 	//			')'で終わるかを調べる
@@ -4395,7 +4397,7 @@ static void *reffunc_sysvar( int *type_res, int arg )
 		break;
 
 	default:
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","ERRD@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	}
 	return ptr;
 }

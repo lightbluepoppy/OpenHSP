@@ -2041,13 +2041,13 @@ static void cmdfunc_mref( PVal *pval, int prm )
 	char *out;
 	HSPEXINFO *exinfo;
 
-	if ( prm & 1024 ) throw HSPERR_UNSUPPORTED_FUNCTION;
+	if ( prm & 1024 ) { __android_log_print(6,"hsp3dish","ERRU@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	if ( prm >= 0x40 ) {
 		exinfo = hspctx->exinfo2;
 		if ( exinfo->HspFunc_mref != NULL ) exinfo->HspFunc_mref( pval, prm );
 		return;
 	}
-	if (( prm & 0x30 )||( prm >= 8 )) throw HSPERR_UNSUPPORTED_FUNCTION;
+	if (( prm & 0x30 )||( prm >= 8 )) { __android_log_print(6,"hsp3dish","ERRU@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 
 	out = ((char *)hspctx->prmstack );
 	if ( out == NULL ) throw HSPERR_ILLEGAL_FUNCTION;
@@ -2468,7 +2468,7 @@ static int cmdfunc_prog( int cmd )
 		}
 
 	default:
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","ERRU@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	}
 	return RUNMODE_RUN;
 }
@@ -2536,7 +2536,7 @@ static void *reffunc_sysvar( int *type_res, int arg )
 		break;
 
 	default:
-		throw HSPERR_UNSUPPORTED_FUNCTION;
+		{ __android_log_print(6,"hsp3dish","ERRU@%d",__LINE__); throw HSPERR_UNSUPPORTED_FUNCTION; };
 	}
 	return ptr;
 }
@@ -3198,6 +3198,10 @@ rerun:
 
 		catch( HSPERROR code ) {						// HSPエラー例外処理
 		ALOGE("code_execcmd catch HSPERROR code=%d line=%d type=%d val=%d cmd=%d", (int)code, code_getdebug_line(), type, val, hspctx->mcs?*hspctx->mcs:-1);
+		if ( val >= 0 && val < hspctx->hsphed->max_finfo / 28 ) {
+			int ni = hspctx->mem_finfo[val].nameidx;
+			ALOGE( "  failing cmd=%d name=%s", val, ni > 0 ? (const char *)(hspctx->mem_mds + ni) : "?" );
+		}
 		if ( code == HSPERR_NONE ) {
 			i = RUNMODE_END;
 		} else if ( code == HSPERR_INTJUMP ) {
