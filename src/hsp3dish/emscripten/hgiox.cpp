@@ -323,6 +323,7 @@ static BMSCR     *cur_fbo_bm = NULL;
 static int        cur_fbo_tex = -1;
 
 static void hgio_unbind_fbo( void );
+static int  main_fbo_texid = -1;	/* texture the main screen is rendered into */
 
 static int hgio_fbo_init( void )
 {
@@ -440,6 +441,7 @@ static int hgio_bind_tex_fbo( BMSCR *bm, int tex_idx, int clear_white )
 	if ( t == NULL || t->mode == TEXMODE_NONE ) return 0;
 
 	if ( cur_fbo_bm == bm && cur_fbo_tex == tex_idx ) return 1;
+	if ( bm->type == HSPWND_TYPE_MAIN ) main_fbo_texid = tex_idx;
 
 
 
@@ -862,7 +864,6 @@ static int    fbo_init_done = 0;
 static GLuint offscreen_fbo = 0;
 
 
-static int    main_fbo_texid = -1;
 static int    main_fbo_w = 0;
 static int    main_fbo_h = 0;
 
@@ -958,6 +959,15 @@ static int hgio_bind_target( BMSCR *bm )
 {
 	if ( bm == NULL ) return 0;
 	if ( bm->type == HSPWND_TYPE_MAIN ) {
+		if ( bm->texid < 0 && bm->sx > 0 && bm->sy > 0 ) {
+			hgio_buffer( bm );		/* give the main screen a texture to render into */
+		}
+		if ( bm->texid >= 0 ) {
+			if ( hgio_bind_tex_fbo( bm, bm->texid, 0 ) ) {
+				main_fbo_texid = bm->texid;
+				return 1;
+			}
+		}
 		if ( cur_fbo_bm != NULL ) {
 			hgio_unbind_fbo();
 		}
@@ -3104,6 +3114,9 @@ int hgio_render_end( void )
         }
     }
 	hgio_draw_touchpad();
+#endif
+#ifdef HSPNDK
+	hgio_present_main_fbo();
 #endif
 
     {
