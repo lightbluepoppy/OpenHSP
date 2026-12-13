@@ -63,3 +63,5 @@
 628	779	1797123235896327958	libhsp3dish.so	7eeecfb3ad714fe9
 5	977	1797123382485300958	CMakeFiles/hsp3dish.dir/Users/orcinus/Code/OpenHSP-burn/src/hsp3/hsp3code.cpp.o	abab8e163ac06844
 977	1150	1797123383456970458	libhsp3dish.so	7eeecfb3ad714fe9
+3	620	1797123509224432374	CMakeFiles/hsp3dish.dir/Users/orcinus/Code/OpenHSP-burn/src/hsp3/ndk/hsp3ext_ndk.cpp.o	9c7989c37fc345c6
+620	786	1797123509840931499	libhsp3dish.so	7eeecfb3ad714fe9

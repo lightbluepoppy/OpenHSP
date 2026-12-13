@@ -128,6 +128,18 @@ void hsp3dish_setdevinfo( void )
 */
 /*------------------------------------------------------------*/
 
+static int reffunc_dllfunc_value;
+
+/* A DLL function index used as a value (Elona passes one at startup). Without
+   a reffunc for TYPE_DLLFUNC, code_getprm has nothing to hand back and throws
+   HSPERR_INVALID_PARAMETER, which ends the script before the title screen. */
+static void *reffunc_dllfunc( int *type_res, int val )
+{
+	reffunc_dllfunc_value = val;
+	*type_res = HSPVAR_FLAG_INT;
+	return (void *)&reffunc_dllfunc_value;
+}
+
 static int cmdfunc_dllcmd( int cmd )
 {
 	//		cmdfunc : TYPE_DLLCTRL
@@ -171,7 +183,8 @@ void hsp3typeinit_dllcmd( HSP3TYPEINFO *info )
 	//exflg = exinfo->npexflg;
 
 	info->cmdfunc = cmdfunc_dllcmd;
-	//info->reffunc = reffunc_dllcmd;
+	info->reffunc = reffunc_dllfunc;
+	info->reffunc = reffunc_dllfunc;
 	info->termfunc = termfunc_dllcmd;
 
 	InitSystemInformation();
