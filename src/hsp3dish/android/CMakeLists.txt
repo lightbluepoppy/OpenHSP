@@ -29,6 +29,7 @@ add_library(hsp3dish SHARED
   ${HSP}/hsp3.cpp ${HSP}/hsp3code.cpp
   ${DISH}/android/hsp3dish_android.cpp
   ${CMAKE_CURRENT_LIST_DIR}/z_dll_ndk.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/elona_dll_ndk.cpp
   ${CMAKE_CURRENT_LIST_DIR}/zlib/adler32.c ${CMAKE_CURRENT_LIST_DIR}/zlib/compress.c
   ${CMAKE_CURRENT_LIST_DIR}/zlib/crc32.c ${CMAKE_CURRENT_LIST_DIR}/zlib/deflate.c
   ${CMAKE_CURRENT_LIST_DIR}/zlib/inflate.c ${CMAKE_CURRENT_LIST_DIR}/zlib/inftrees.c

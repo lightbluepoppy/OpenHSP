@@ -16,6 +16,7 @@ short height;		// real y-size
 int texid;			// OpenGL TexID(GLuint)
 float ratex;		// 1/sx
 float ratey;		// 1/sy
+char srcname[64];	// where this texture came from (diagnostics)
 } TEXINF;
 
 enum {

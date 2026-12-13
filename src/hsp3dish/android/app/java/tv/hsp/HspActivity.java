@@ -30,7 +30,9 @@ public class HspActivity extends NativeActivity {
     }
 
     public String getInfo_FilesDir() {
-        return getFilesDir().getAbsolutePath();
+        String d = getFilesDir().getAbsolutePath();
+        Log.i(TAG, "getInfo_FilesDir -> " + d);
+        return d;
     }
 
     public String getInfo_Locale() {
@@ -56,6 +58,7 @@ public class HspActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Log.i(TAG, "onCreate filesDir=" + getFilesDir().getAbsolutePath());
         copyAsset("block3.ax");
     }
 

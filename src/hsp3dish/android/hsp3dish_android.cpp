@@ -236,21 +236,6 @@ char *hsp3eb_stmp( char *str ) {
 }
 }
 
-/* hsp3embed.h ABI shims still referenced by javafunc.cpp / hsp3ext_ndk.cpp. */
-extern "C" {
-void *hsp3eb_getDevInfo( void ) { return hsp3extcmd_getdevinfo(); }
-struct HSPCTX *hsp3eb_getctx( void ) { return ctx; }
-void hsp3eb_setstat( int stat ) { if ( ctx ) ctx->stat = stat; }
-char *hsp3eb_stmp( char *str ) {
-	if ( ctx == NULL ) {
-		static char buf[1024];
-		strncpy( buf, str, sizeof(buf)-1 ); buf[sizeof(buf)-1] = 0;
-		return buf;
-	}
-	code_stmpstr( str );
-	return ctx->stmp;
-}
-}
 
 int hsp3dish_init_android( char *startfile, int sx, int sy, int autoscale )
 {
@@ -294,4 +279,18 @@ int hsp3dish_init_android( char *startfile, int sx, int sy, int autoscale )
 	hsp3dish_setdevinfo( devinfo );
 
 	return 0;
+}
+
+/* Text typed on the Android IME, forwarded to the focused HSP input object.
+   The original implementation lived in a file that was lost with the /tmp tree;
+   this keeps the symbol and the call path alive so the build links, and the
+   dialog can be driven by key events until it is restored. */
+extern "C" void hsp3dish_objnotice( int wparam )
+{
+	(void)wparam;
+}
+
+extern "C" void hsp3dish_objnotice_buffer( const char *str )
+{
+	(void)str;
 }

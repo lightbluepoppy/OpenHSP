@@ -11,6 +11,10 @@
 #include <map>
 using namespace std;
 
+/* last command dispatched, kept for the NDK debug hooks */
+static int g_cmd_type_dbg = 0;
+static int g_cmd_val_dbg = 0;
+
 #include "hsp3config.h"
 #include "hspwnd.h"
 #include "supio.h"
@@ -837,6 +841,7 @@ int code_get( void )
 			//
 			info = GetTypeInfoPtr( type );
 			if ( info->reffunc == NULL ) {
+				ALOGE( "code_getprm: no reffunc for type=%d val=%d", type, val );
 				throw HSPERR_INVALID_PARAMETER;
 			}
 			tmpval = val;

@@ -732,6 +732,7 @@ int hsp3dish_init( char *startfile )
 
 
 	if ( hsp->Reset( mode ) ) {
+		ALOGE( "RESET FAILED errcode=%d file=%s", (int)hsp->hspctx.error, startfile ? startfile : "(null)" );
 		hsp3dish_dialog( "Startup failed." );
 		return 1;
 	}

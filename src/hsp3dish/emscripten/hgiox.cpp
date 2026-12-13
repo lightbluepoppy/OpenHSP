@@ -241,6 +241,311 @@ static void gluPerspective(double fovy, double aspect, double zNear, double zFar
 /*-------------------------------------------------------------------------------*/
 
 #ifdef HSPNDK
+#ifdef HSPNDK
+/*
+ *	Offscreen buffers for the Android/GLES1 backend.
+ *
+ *	The emulator's GLES1 front-end (ANGLE) does NOT advertise
+ *	GL_OES_framebuffer_object, so glGenFramebuffersOES fails with
+ *	GL_INVALID_OPERATION (0x502) and every `buffer` / gsel target silently
+ *	dropped its draw calls.  Instead we render buffers into an EGL pbuffer
+ *	surface (a real drawable, fully supported in GLES1) owned by a second
+ *	context that shares textures with the window context, and copy the
+ *	result into the buffer's texture with glCopyTexSubImage2D.
+ */
+
+static EGLSurface pb_surface = EGL_NO_SURFACE;
+static EGLContext pb_context = EGL_NO_CONTEXT;
+static EGLConfig  pb_config  = NULL;
+static int        pb_w = 0, pb_h = 0;
+static int        pb_ready = -1;	// -1=unknown 0=failed 1=ok
+
+/*	When the GLES1 driver advertises GL_OES_framebuffer_object we render
+	each buffer straight into its own texture: a real persistent surface,
+	like the Windows backbuffer, with no pbuffer round-trip.  Drivers that
+	do not (e.g. the emulator's ANGLE front-end) keep the pbuffer path. */
+static int  fbo_ext = -1;		// -1=unknown 0=no 1=yes
+static GLuint (GL_APIENTRY *pGenFB)( GLsizei, GLuint * ) = NULL;
+static GLuint (GL_APIENTRY *pBindFB)( GLuint ) = NULL;
+static GLuint (GL_APIENTRY *pFBTex)( GLuint, GLuint, GLuint, GLuint, GLint ) = NULL;
+static GLuint (GL_APIENTRY *pCheckFB)( GLuint ) = NULL;
+static int  fbo_bound = 0;
+static std::vector<int>    fbo_tex;
+static std::vector<GLuint> fbo_id;
+
+static int fbo_probe( void )
+{
+	const char *e;
+	if ( fbo_ext >= 0 ) return fbo_ext;
+	fbo_ext = 0;
+	e = (const char *)glGetString( GL_EXTENSIONS );
+	if ( e == NULL || strstr( e, "GL_OES_framebuffer_object" ) == NULL ) {
+		LOGI( "fbo: not advertised, using pbuffer" );
+		return 0;
+	}
+	pGenFB   = (GLuint (GL_APIENTRY *)(GLsizei, GLuint *))eglGetProcAddress( "glGenFramebuffersOES" );
+	pBindFB  = (GLuint (GL_APIENTRY *)(GLuint))eglGetProcAddress( "glBindFramebufferOES" );
+	pFBTex   = (GLuint (GL_APIENTRY *)(GLuint, GLuint, GLuint, GLuint, GLint))eglGetProcAddress( "glFramebufferTexture2DOES" );
+	pCheckFB = (GLuint (GL_APIENTRY *)(GLuint))eglGetProcAddress( "glCheckFramebufferStatusOES" );
+	if ( pGenFB == NULL || pBindFB == NULL || pFBTex == NULL || pCheckFB == NULL ) {
+		LOGI( "fbo: entry points missing, using pbuffer" );
+		return 0;
+	}
+	fbo_ext = 1;
+	LOGI( "fbo: offscreen buffers render directly into their textures" );
+	return 1;
+}
+
+static GLuint fbo_for_tex( int texid )
+{
+	TEXINF *t = GetTex( texid );
+	size_t i;
+	GLuint fb;
+	GLenum st;
+	if ( t == NULL || t->mode == TEXMODE_NONE ) return 0;
+	for ( i = 0; i < fbo_tex.size(); i++ ) {
+		if ( fbo_tex[i] == texid ) return fbo_id[i];
+	}
+	pGenFB( 1, &fb );
+	pBindFB( fb );
+	pFBTex( GL_FRAMEBUFFER_OES, GL_COLOR_ATTACHMENT0_OES, GL_TEXTURE_2D, t->texid, 0 );
+	st = pCheckFB( GL_FRAMEBUFFER_OES );
+	if ( st != GL_FRAMEBUFFER_COMPLETE_OES ) {
+		LOGI( "fbo: incomplete 0x%x for tex %d", st, texid );
+		pBindFB( 0 );
+		return 0;
+	}
+	fbo_tex.push_back( texid );
+	fbo_id.push_back( fb );
+	return fb;
+}
+static BMSCR     *cur_fbo_bm = NULL;
+static int        cur_fbo_tex = -1;
+
+static void hgio_unbind_fbo( void );
+
+static int hgio_fbo_init( void )
+{
+	EGLint n = 0;
+	if ( pb_ready >= 0 ) return pb_ready;
+	pb_ready = 0;
+	if ( appengine == NULL || appengine->display == EGL_NO_DISPLAY ) return 0;
+	{
+		EGLint attrs[] = {
+			EGL_RENDERABLE_TYPE, EGL_OPENGL_ES_BIT,
+			EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+			EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+			EGL_ALPHA_SIZE, 8, EGL_NONE
+		};
+		if ( eglChooseConfig( appengine->display, attrs, &pb_config, 1, &n ) != EGL_TRUE || n < 1 ) {
+			LOGI("pbuffer: no EGL config (0x%x)", eglGetError());
+			return 0;
+		}
+	}
+	pb_context = eglCreateContext( appengine->display, pb_config, appengine->context, NULL );
+	if ( pb_context == EGL_NO_CONTEXT ) {
+		LOGI("pbuffer: eglCreateContext failed 0x%x", eglGetError());
+		return 0;
+	}
+	pb_ready = 1;
+	LOGI("pbuffer: offscreen buffers ready");
+	return 1;
+}
+
+/* Copy whatever is drawn in the pbuffer back into the buffer's texture. */
+static void pb_flush( void )
+{
+	if ( fbo_bound ) { cur_fbo_tex = -1; return; }
+	if ( cur_fbo_tex < 0 ) return;
+	{
+		TEXINF *t = GetTex( cur_fbo_tex );
+		if ( t != NULL && t->mode != TEXMODE_NONE ) {
+			ChangeTex( t->texid );
+			/* only the real (unpadded) bitmap area carries content */
+			glCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, 0, 0, t->width, t->height );
+		}
+	}
+	cur_fbo_tex = -1;
+}
+
+static int pb_resize( int w, int h )
+{
+	EGLint attrs[5];
+	int ew, eh;
+	if ( pb_surface != EGL_NO_SURFACE && pb_w >= w && pb_h >= h ) return 1;
+	pb_flush();
+	if ( pb_surface != EGL_NO_SURFACE ) {
+		eglDestroySurface( appengine->display, pb_surface );
+		pb_surface = EGL_NO_SURFACE;
+	}
+	ew = 1; while ( ew < w ) ew <<= 1;
+	eh = 1; while ( eh < h ) eh <<= 1;
+	attrs[0] = EGL_WIDTH;  attrs[1] = ew;
+	attrs[2] = EGL_HEIGHT; attrs[3] = eh;
+	attrs[4] = EGL_NONE;
+	pb_surface = eglCreatePbufferSurface( appengine->display, pb_config, attrs );
+	if ( pb_surface == EGL_NO_SURFACE ) {
+		LOGI("pbuffer: eglCreatePbufferSurface failed 0x%x (%dx%d)", eglGetError(), ew, eh);
+		return 0;
+	}
+	pb_w = ew; pb_h = eh;
+	return 1;
+}
+
+/* Restore the main window surface as the render target. */
+static void hgio_unbind_fbo( void )
+{
+	if ( cur_fbo_bm == NULL && cur_fbo_tex <= 0 && !fbo_bound ) return;
+	if ( fbo_bound ) {
+		pBindFB( 0 );
+		fbo_bound = 0;
+		cur_fbo_bm = NULL;
+		cur_fbo_tex = -1;
+		ChangeTex( -1 );
+		glMatrixMode( GL_PROJECTION );
+		glLoadIdentity();
+		{
+			float ox = (float)_bgsx;
+			float oy = (float)_bgsy;
+			glOrthof( 0, ox, -oy, 0, -100, 100 );
+			glViewport( (GLint)_originX, (GLint)_originY, (GLsizei)(ox * _scaleX), (GLsizei)(oy * _scaleY) );
+		}
+		glMatrixMode( GL_MODELVIEW );
+		glLoadIdentity();
+		return;
+	}
+	pb_flush();
+	if ( appengine != NULL && appengine->surface != EGL_NO_SURFACE ) {
+		eglMakeCurrent( appengine->display, appengine->surface, appengine->surface, appengine->context );
+		ChangeTex( -1 );	/* texture bindings are per-context */
+	}
+	cur_fbo_bm = NULL;
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	{
+		float ox = (float)_bgsx;
+		float oy = (float)_bgsy;
+		glOrthof( 0, ox, -oy, 0, -100, 100 );
+		glViewport( (GLint)_originX, (GLint)_originY, (GLsizei)(ox * _scaleX), (GLsizei)(oy * _scaleY) );
+	}
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+}
+
+static int hgio_bind_tex_fbo( BMSCR *bm, int tex_idx, int clear_white )
+{
+	TEXINF *t;
+	if ( !hgio_fbo_init() ) return 0;
+	t = GetTex( tex_idx );
+	if ( t == NULL || t->mode == TEXMODE_NONE ) return 0;
+
+	if ( cur_fbo_bm == bm && cur_fbo_tex == tex_idx ) return 1;
+
+
+
+	/* A buffer loaded from a image file is a sheet the game keeps reading
+	   tiles from.  The pbuffer round-trip used to overwrite the sheet with
+	   the (mostly empty) offscreen surface, so every window lost its
+	   parchment and drew black instead.  Re-apply the sheet before the
+	   surface is reused, then let the new draws land on top. */
+	if ( bm != NULL && bm->resname[0] != 0 ) {
+		const char *ext = strrchr( bm->resname, '.' );
+		if ( ext != NULL && ( strcmp( ext, ".bmp" ) == 0 || strcmp( ext, ".BMP" ) == 0 ) ) {
+			OverlayTex( tex_idx, bm->resname, 0, 0, t->sx, t->sy );
+		}
+	}
+
+	pb_flush();
+	if ( !pb_resize( t->sx, t->sy ) ) return 0;
+
+	if ( eglMakeCurrent( appengine->display, pb_surface, pb_surface, pb_context ) != EGL_TRUE ) {
+		LOGI("pbuffer: makeCurrent failed 0x%x", eglGetError());
+		return 0;
+	}
+	ChangeTex( -1 );	/* texture bindings are per-context */
+
+	glDisable( GL_LIGHTING );
+	glDisable( GL_CULL_FACE );
+	glDisable( GL_DEPTH_TEST );
+	glEnable( GL_TEXTURE_2D );
+	glEnableClientState( GL_VERTEX_ARRAY );
+	glEnableClientState( GL_TEXTURE_COORD_ARRAY );
+	glDisableClientState( GL_COLOR_ARRAY );
+
+	/*	Orientation: glCopyTexSubImage2D stores framebuffer row 0 (= NDC y -1)
+		into texture row 0, and the rest of the engine samples v=0 at the top of
+		a bitmap.  So the pbuffer must be rendered upside-down, which is what
+		ortho(0,sx,0,sy) + scale(1,-1,1) does: buffer y then equals fb row. */
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	glOrthof( 0, (float)t->sx, 0.0f, (float)t->sy, -100, 100 );
+	glViewport( 0, 0, t->sx, t->sy );
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+	glScalef( 1.0f, -1.0f, 1.0f );
+
+	glDisable( GL_BLEND );
+	glColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+		if ( clear_white ) {
+			/* HSP fills a freshly created buffer with the clear colour (black);
+			   this backend used to clear white, which showed through every
+			   keyed-out / undrawn tile as a bright white rectangle. */
+			glClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
+			glClear( GL_COLOR_BUFFER_BIT );
+		} else {
+		/* preserve the buffer's previous content */
+		GLfloat umax = (float)t->width * t->ratex;	/* image extent inside the padded texture */
+		GLfloat vmax = (float)t->height * t->ratey;
+		GLfloat verts[8] = { 0.0f, 0.0f,  0.0f, -(float)t->height,  (float)t->width, 0.0f,  (float)t->width, -(float)t->height };
+		GLfloat uvs[8]   = { 0.0f, 0.0f,  0.0f, vmax,          umax, 0.0f, umax, vmax };
+		ChangeTex( t->texid );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		glVertexPointer( 2, GL_FLOAT, 0, verts );
+		glTexCoordPointer( 2, GL_FLOAT, 0, uvs );
+		glDrawArrays( GL_TRIANGLE_STRIP, 0, 4 );
+		}
+
+		cur_fbo_bm = bm;
+		cur_fbo_tex = tex_idx;
+		return 1;
+	}
+
+
+/*	Read a texture's live pixels back to the CPU through a dedicated
+	pbuffer (GLES1 without FBO cannot read textures directly).  A separate
+	surface on the shared pbuffer context is used so the currently bound
+	offscreen buffer keeps its pending content.  Returns a mem_ini buffer
+	holding sx*sy RGBA rows in upload order (v=0 first) or NULL. */
+static EGLSurface kb_surface = EGL_NO_SURFACE;
+static int kb_w = 0, kb_h = 0;
+
+static int kb_resize( int w, int h )
+{
+	EGLint attrs[5];
+	int ew, eh;
+	if ( kb_surface != EGL_NO_SURFACE && kb_w >= w && kb_h >= h ) return 1;
+	if ( kb_surface != EGL_NO_SURFACE ) {
+		eglDestroySurface( appengine->display, kb_surface );
+		kb_surface = EGL_NO_SURFACE;
+	}
+	ew = 1; while ( ew < w ) ew <<= 1;
+	eh = 1; while ( eh < h ) eh <<= 1;
+	attrs[0] = EGL_WIDTH;  attrs[1] = ew;
+	attrs[2] = EGL_HEIGHT; attrs[3] = eh;
+	attrs[4] = EGL_NONE;
+	kb_surface = eglCreatePbufferSurface( appengine->display, pb_config, attrs );
+	if ( kb_surface == EGL_NO_SURFACE ) {
+		LOGI( "keypb: eglCreatePbufferSurface failed 0x%x", eglGetError() );
+		return 0;
+	}
+	kb_w = ew; kb_h = eh;
+	return 1;
+}
+
+#endif
+
 static unsigned char *hgio_tex_pixels( TEXINF *t );
 #endif
 
@@ -555,108 +860,17 @@ static PFNGLCHECKFRAMEBUFFERSTATUSOESPROC p_glCheckFramebufferStatusOES = NULL;
 static PFNGLDELETEFRAMEBUFFERSOESPROC     p_glDeleteFramebuffersOES = NULL;
 static int    fbo_init_done = 0;
 static GLuint offscreen_fbo = 0;
-static BMSCR *cur_fbo_bm = NULL;
-static int    cur_fbo_tex = 0;
+
+
 static int    main_fbo_texid = -1;
 static int    main_fbo_w = 0;
 static int    main_fbo_h = 0;
 
-static int hgio_fbo_init( void )
-{
-	if ( fbo_init_done ) return (p_glGenFramebuffersOES != NULL);
-	fbo_init_done = 1;
-	p_glGenFramebuffersOES = (PFNGLGENFRAMEBUFFERSOESPROC)eglGetProcAddress("glGenFramebuffersOES");
-	p_glBindFramebufferOES = (PFNGLBINDFRAMEBUFFEROESPROC)eglGetProcAddress("glBindFramebufferOES");
-	p_glFramebufferTexture2DOES = (PFNGLFRAMEBUFFERTEXTURE2DOESPROC)eglGetProcAddress("glFramebufferTexture2DOES");
-	p_glCheckFramebufferStatusOES = (PFNGLCHECKFRAMEBUFFERSTATUSOESPROC)eglGetProcAddress("glCheckFramebufferStatusOES");
-	p_glDeleteFramebuffersOES = (PFNGLDELETEFRAMEBUFFERSOESPROC)eglGetProcAddress("glDeleteFramebuffersOES");
-	LOGI("hgio_fbo_init: gen=%p bind=%p tex2d=%p", p_glGenFramebuffersOES, p_glBindFramebufferOES, p_glFramebufferTexture2DOES);
-	return (p_glGenFramebuffersOES != NULL && p_glBindFramebufferOES != NULL && p_glFramebufferTexture2DOES != NULL);
-}
 
-static void hgio_unbind_fbo( void )
-{
-	if ( cur_fbo_bm == NULL && cur_fbo_tex == 0 ) return;
-	if ( p_glBindFramebufferOES ) {
-		p_glBindFramebufferOES( GL_FRAMEBUFFER_OES, 0 );
-	}
-	cur_fbo_bm = NULL;
-	cur_fbo_tex = 0;
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	float ox = (float)_bgsx;
-	float oy = (float)_bgsy;
-	glOrthof( 0, ox, -oy, 0, -100, 100 );
-	glViewport( (GLint)_originX, (GLint)_originY, (GLsizei)(ox * _scaleX), (GLsizei)(oy * _scaleY) );
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-}
 
-static int hgio_bind_tex_fbo( BMSCR *bm, int tex_idx, int clear_white )
-{
-	if ( !hgio_fbo_init() ) return 0;
-	TEXINF *t = GetTex( tex_idx );
-	if ( t == NULL || t->mode == TEXMODE_NONE ) {
-#ifdef HBPORT_COPYLOG
-		{ static int n=0; if (n<20) { n++; Alertf("FBO-BADTEX idx=%d t=%p mode=%d", tex_idx, (void*)t, t?t->mode:-1); } }
-#endif
-		return 0;
-	}
 
-	if ( cur_fbo_bm == bm && cur_fbo_tex == t->texid ) {
-		return 1;
-	}
 
-	if ( offscreen_fbo == 0 ) {
-#ifdef HBPORT_COPYLOG
-		{ static int n=0; if (n==0) { n=1; Alertf("GLVER ver=%s vendor=%s", glGetString(GL_VERSION), glGetString(GL_VENDOR)); Alertf("GLEXT %s", glGetString(GL_EXTENSIONS)); } }
-#endif
-		p_glGenFramebuffersOES( 1, &offscreen_fbo );
-#ifdef HBPORT_COPYLOG
-		if ( offscreen_fbo == 0 ) { static int n=0; if (n<5) { n++; Alertf("FBO-GENFAIL err=0x%x", glGetError()); } }
-#endif
-		if ( offscreen_fbo == 0 ) return 0;
-	}
 
-	ChangeTex( -1 );
-	p_glBindFramebufferOES( GL_FRAMEBUFFER_OES, offscreen_fbo );
-	p_glFramebufferTexture2DOES( GL_FRAMEBUFFER_OES, GL_COLOR_ATTACHMENT0_OES, GL_TEXTURE_2D, (GLuint)t->texid, 0 );
-
-	if ( p_glCheckFramebufferStatusOES &&
-	     p_glCheckFramebufferStatusOES( GL_FRAMEBUFFER_OES ) != GL_FRAMEBUFFER_COMPLETE_OES ) {
-		LOGI("hgio_bind_tex_fbo: incomplete FBO for tex=%d (%dx%d)", t->texid, t->sx, t->sy);
-#ifdef HBPORT_COPYLOG
-		{ static int n=0; if (n<5) { n++; Alertf("FBO-STATUS status=0x%x err=0x%x", p_glCheckFramebufferStatusOES(GL_FRAMEBUFFER_OES), glGetError()); } }
-#endif
-		p_glBindFramebufferOES( GL_FRAMEBUFFER_OES, 0 );
-		cur_fbo_bm = NULL;
-		cur_fbo_tex = 0;
-		return 0;
-	}
-
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	glOrthof( 0, (float)t->sx, 0, -(float)t->sy, -100, 100 );
-	glViewport( 0, 0, t->sx, t->sy );
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-
-	glDisable(GL_LIGHTING);
-	glDisable(GL_CULL_FACE);
-	glDisable(GL_DEPTH_TEST);
-	glEnableClientState(GL_VERTEX_ARRAY);
-	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-	glEnable(GL_TEXTURE_2D);
-
-	if ( clear_white ) {
-		glClearColor( 1.0f, 1.0f, 1.0f, 1.0f );
-		glClear( GL_COLOR_BUFFER_BIT );
-	}
-
-	cur_fbo_bm = bm;
-	cur_fbo_tex = t->texid;
-	return 1;
-}
 
 /*\tRead a texture's live pixels back to the CPU through the pbuffer
 	(GLES1 without FBO cannot read textures directly).  Only called while
@@ -672,8 +886,8 @@ static unsigned char *hgio_tex_pixels( TEXINF *t )
 	if ( t == NULL || t->mode == TEXMODE_NONE ) return NULL;
 	if ( cur_fbo_bm != NULL || cur_fbo_tex > 0 ) return NULL;
 	if ( t->sx <= 0 || t->sy <= 0 ) return NULL;
-	if ( !hgio_fbo_init() ) { static int q=0; if(q<3){q++;LOGI("TEXPIX: fbo_init fail");} return NULL; }
-	if ( !pb_resize( t->sx, t->sy ) ) { static int q=0; if(q<3){q++;LOGI("TEXPIX: pb_resize fail %dx%d", t->sx, t->sy);} return NULL; }
+
+
 	if ( eglMakeCurrent( appengine->display, pb_surface, pb_surface, pb_context ) != EGL_TRUE ) {
 		static int q=0; if(q<3){q++;LOGI("TEXPIX: makeCurrent fail 0x%x", eglGetError());}
 		return NULL;
@@ -841,7 +1055,7 @@ static void hgio_present_main_fbo( void )
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 #else
-static void hgio_unbind_fbo( void ) {}
+
 static int hgio_bind_target( BMSCR *bm ) { return (bm != NULL && bm->type == HSPWND_TYPE_MAIN); }
 static void hgio_present_main_fbo( void ) {}
 #endif
@@ -1195,6 +1409,133 @@ int hgio_title( char *str1 )
 	return 0;
 }
 
+#ifdef HSPNDK
+/* ---- on-screen touch pad ------------------------------------------------
+   Elona is keyboard-driven (individually `stick`/`getkey`), so the native input
+   handler turns two zones of the game rect into key state: the left half is an
+   8-way stick holding arrow keys, the two circles on the right are Enter and
+   Esc. This draws those zones over the frame. */
+static int   tp_ui_active = 0;
+static float tp_ui_ox, tp_ui_oy, tp_ui_dx, tp_ui_dy;
+
+extern "C" void hgio_touchpad_state( int active, float ox, float oy, float dx, float dy )
+{
+	tp_ui_active = active;
+	tp_ui_ox = ox; tp_ui_oy = oy;
+	tp_ui_dx = dx; tp_ui_dy = dy;
+}
+
+/* game rect in screen pixels (top-down). 0 before the first hgio_reset */
+extern "C" int hgio_touchpad_rect( int *x, int *y, int *w, int *h )
+{
+	if ( _bgsx <= 0 || _bgsy <= 0 || _sizex <= 0 || _sizey <= 0 ) return 0;
+	*x = (int)_originX;
+	*y = (int)_originY;
+	*w = (int)( _bgsx * _scaleX );
+	*h = (int)( _bgsy * _scaleY );
+	return 1;
+}
+
+static void tp_disc( float cx, float cy, float r, int seg, const GLfloat *col )
+{
+	GLfloat v[3 * 66];
+	int i;
+	if ( seg > 64 ) seg = 64;
+	v[0] = cx; v[1] = cy; v[2] = 0;
+	for ( i = 0; i <= seg; i++ ) {
+		float a = (float)i / (float)seg * 6.2831853f;
+		v[3 + i * 3 + 0] = cx + cosf( a ) * r;
+		v[3 + i * 3 + 1] = cy + sinf( a ) * r;
+		v[3 + i * 3 + 2] = 0;
+	}
+	glColor4f( col[0], col[1], col[2], col[3] );
+	glEnableClientState( GL_VERTEX_ARRAY );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
+	glDisableClientState( GL_COLOR_ARRAY );
+	glVertexPointer( 3, GL_FLOAT, 0, v );
+	glDrawArrays( GL_TRIANGLE_FAN, 0, seg + 2 );
+}
+
+static void tp_ring( float cx, float cy, float r0, float r1, int seg, const GLfloat *col )
+{
+	GLfloat v[6 * 66];
+	int i;
+	if ( seg > 64 ) seg = 64;
+	for ( i = 0; i <= seg; i++ ) {
+		float a = (float)i / (float)seg * 6.2831853f;
+		float ca = cosf( a ), sa = sinf( a );
+		v[i * 6 + 0] = cx + ca * r0; v[i * 6 + 1] = cy + sa * r0; v[i * 6 + 2] = 0;
+		v[i * 6 + 3] = cx + ca * r1; v[i * 6 + 4] = cy + sa * r1; v[i * 6 + 5] = 0;
+	}
+	glColor4f( col[0], col[1], col[2], col[3] );
+	glEnableClientState( GL_VERTEX_ARRAY );
+	glDisableClientState( GL_TEXTURE_COORD_ARRAY );
+	glDisableClientState( GL_COLOR_ARRAY );
+	glVertexPointer( 3, GL_FLOAT, 0, v );
+	glDrawArrays( GL_TRIANGLE_STRIP, 0, ( seg + 1 ) * 2 );
+}
+
+static void hgio_draw_touchpad( void )
+{
+	int gx, gy, gw, gh;
+	float cx, cy, r, kx, ky, knob;
+	GLfloat base[4] = { 1.0f, 1.0f, 1.0f, 0.07f };
+	GLfloat edge[4] = { 1.0f, 1.0f, 1.0f, 0.30f };
+	GLfloat knob_col[4] = { 1.0f, 0.93f, 0.62f, 0.35f };
+
+	if ( !hgio_touchpad_rect( &gx, &gy, &gw, &gh ) ) return;
+	if ( gw <= 0 || gh <= 0 ) return;
+
+	glViewport( 0, 0, _sizex, _sizey );
+	glMatrixMode( GL_PROJECTION );
+	glLoadIdentity();
+	glOrthof( 0, (float)_sizex, (float)_sizey, 0, -1, 1 );
+	glMatrixMode( GL_MODELVIEW );
+	glLoadIdentity();
+	glDisable( GL_TEXTURE_2D );
+	glDisable( GL_DEPTH_TEST );
+	glDisable( GL_CULL_FACE );
+	glEnable( GL_BLEND );
+	glBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+
+	/* left stick */
+	cx = (float)gx + gw * 0.17f;
+	cy = (float)gy + gh * 0.76f;
+	r  = gh * 0.13f;
+	tp_disc( cx, cy, r, 40, base );
+	tp_ring( cx, cy, r * 0.92f, r, 40, edge );
+	knob = r * 0.42f;
+	kx = cx; ky = cy;
+	if ( tp_ui_active ) {
+		float dx = tp_ui_dx, dy = tp_ui_dy;
+		float len = sqrtf( dx * dx + dy * dy );
+		float lim = r - knob * 0.8f;
+		if ( len > lim && len > 0.0f ) { dx = dx / len * lim; dy = dy / len * lim; }
+		kx = tp_ui_ox + dx; ky = tp_ui_oy + dy;
+	}
+	tp_disc( kx, ky, knob, 24, knob_col );
+
+	/* right pad: confirm */
+	cx = (float)gx + gw * 0.84f;
+	cy = (float)gy + gh * 0.76f;
+	r  = gh * 0.095f;
+	tp_disc( cx, cy, r, 32, base );
+	tp_ring( cx, cy, r * 0.86f, r * 0.98f, 32, edge );
+
+	/* menu (cancel) */
+	cx = (float)gx + gw * 0.84f;
+	cy = (float)gy + gh * 0.50f;
+	r  = gh * 0.060f;
+	tp_disc( cx, cy, r, 28, base );
+	tp_ring( cx, cy, r * 0.84f, r * 0.96f, 28, edge );
+
+	glDisable( GL_BLEND );
+	glEnable( GL_TEXTURE_2D );
+}
+#endif
+
+#ifdef HSPNDK
+
 int hgio_stick( int actsw )
 {
 	int ckey = 0;
@@ -1322,21 +1663,40 @@ bool hgio_getkey( int kcode )
 
 #endif
 
+
+
+
+#endif
 #ifdef HSPNDK
-// Android touch overlay: key state fed from Java (nativeKeyEvent -> hgio_setkey)
-static bool _ndk_keys[256];
-void hgio_setkey( int kcode, int down )
+/* Key state for the Android backend: the native input handler (key events and
+   the on-screen pad) calls hgio_setkey; getkey/stick read it. The latch keeps a
+   press that arrives and is released inside one slow frame visible once. It is
+   cleared at the top of hsp3dish_exec(), never inside the message hook, which
+   runs many times per frame and would eat the press before the script sees it. */
+static unsigned char ndk_keystate[256] = {0};
+static unsigned char ndk_keylatch[256] = {0};
+
+void hgio_setkey( int vk, int down )
 {
-	if ( kcode >= 0 && kcode < 256 ) _ndk_keys[kcode] = (down!=0);
+	if ( vk >= 0 && vk < 256 ) {
+		ndk_keystate[vk] = down ? 1 : 0;
+		if ( down ) ndk_keylatch[vk] = 1;
+	}
 }
+
+void hgio_clear_keylatch( void )
+{
+	int i;
+	for ( i = 0; i < 256; i++ ) ndk_keylatch[i] = 0;
+}
+
 bool hgio_getkey( int kcode )
 {
-	if ( kcode >= 0 && kcode < 256 ) return _ndk_keys[kcode];
-	return false;
+	if ( kcode < 0 || kcode > 255 ) return false;
+	if ( ndk_keylatch[kcode] ) { ndk_keylatch[kcode] = 0; return true; }
+	return ( ndk_keystate[kcode] != 0 );
 }
 #endif
-
-
 
 int hgio_texload( BMSCR *bm, char *fname )
 {
@@ -1889,10 +2249,7 @@ void hgio_copy( BMSCR *bm, short xx, short yy, short srcsx, short srcsy, BMSCR *
 		self_old_tex = bm->texid;
 		self_new_tex = MakeEmptyTexBuffer( bm->sx > 0 ? bm->sx : _bgsx, bm->sy > 0 ? bm->sy : _bgsy );
 		if ( self_new_tex < 0 ) return;
-		if ( !hgio_bind_tex_fbo( bm, self_new_tex, 1 ) ) {
-			DeleteTex( self_new_tex );
-			return;
-		}
+
 	} else
 #endif
 	if ( !hgio_bind_target( bm ) ) {
@@ -2749,7 +3106,6 @@ int hgio_render_end( void )
 	hgio_draw_touchpad();
 #endif
 
-        g2DebugFlash();
     {
         static int sn = 0;
         if ( sn < 4 ) {

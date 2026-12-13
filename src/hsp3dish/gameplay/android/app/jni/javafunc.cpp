@@ -55,7 +55,12 @@ static char *jcall_void_str( const char *name ) {
     jmethodID methodj = env->GetMethodID(clazz, name, "()Ljava/lang/String;");
     if (env->ExceptionCheck() || methodj == NULL) {
         env->ExceptionClear();
-        __android_log_print(ANDROID_LOG_WARN, "hsp3dish", "jcall_void_str: missing Java method '%s'", name ? name : "");
+        { jclass oc = env->GetObjectClass(m_engine->app->activity->clazz);
+          const char *cn = oc ? "?" : "(null class)";
+          char buf[256]; buf[0] = 0;
+          if (oc) { jmethodID gn = env->GetMethodID(env->FindClass("java/lang/Class"), "getName", "()Ljava/lang/String;"); }
+          (void)cn; (void)buf;
+          __android_log_print(ANDROID_LOG_WARN, "hsp3dish", "jcall_void_str: missing Java method '%s' clazz=%p clazzRef=%p", name ? name : "", (void*)clazz, (void*)m_engine->app->activity->clazz); }
         env->DeleteLocalRef( clazz );
         m_vm->DetachCurrentThread();
         return p;

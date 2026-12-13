@@ -376,6 +376,12 @@ static void engine_handle_cmd(struct android_app* app, int32_t cmd) {
 				HSPCTX *ctx;
 				char axpath[1024];
 				const char *filesdir = j_getinfo(JAVAFUNC_INFO_FILESDIR);
+				if ( filesdir == NULL || filesdir[0] == 0 ) {
+					/* The Java bridge can come back empty (method missing on an older
+					   activity); the app's own data dir is fixed for the package. */
+					filesdir = "/data/data/tv.hsp/files";
+					LOGI("*** filesdir fallback: %s", filesdir);
+				}
 				hgio_init( 0, engine->width, engine->height, engine );
 				hgio_setstorage( (char *)filesdir );
 				snprintf( axpath, sizeof(axpath), "%s/elona.ax", filesdir );
